@@ -22,7 +22,8 @@
   - `langchain-tavily == 0.2.18`
   - `pydantic == 2.14.4`
   - `pydantic-settings == 2.16.3`
-  - `structlog == 26.1.0`
+  - `structlog == 25.5.0` (borné `<26` pour compatibilité avec `langgraph-api`)
+  - `langgraph-cli[inmem] == 0.4.44` (`langgraph-api == 0.17.9`)
 - **Conséquences :** Toutes les implémentations doivent vérifier les signatures exactes installées dans `.venv` plutôt que de se fier à la mémoire d'API antérieures.
 
 ---
@@ -30,7 +31,7 @@
 ## ADR-001 : Choix de l'architecture hybride (T0.4)
 
 - **Date :** 2026-12-01
-- **Statut :** Proposé (en attente de validation utilisateur à la porte de la Phase 0)
+- **Statut :** Accepté (validé par l'utilisateur à la porte de la Phase 0)
 - **Contexte :** La Phase 0 (T0.3) a comparé sur `deepseek:deepseek-chat` + Tavily :
   - **Baseline A** (`create_deep_agent` + `web_search`) sur les **20 questions** du jeu v0 (`evals/results/t03_baseline_a.json`) :
     - Succès technique : **20/20 (100 %)**, citations présentes : **20/20 (100 %)**
@@ -46,4 +47,16 @@
   1. **Graphe externe déterministe (`StateGraph`)** : `clarify` (≤ 1 question, sortie structurée avec retry) → `brief` → `plan` (validation humaine optionnelle via `interrupt`) → `research` (superviseur + chercheurs `create_agent` en contextes isolés) → `verify` (extraction des affirmations, score de fiabilité des sources, rejet des agrégateurs SEO douteux) → `write` (rédacteur unique citant uniquement des `source_id` vérifiés) → `finalize`.
   2. **Maîtrise des coûts et de la latence :** ne pas résumer par LLM chaque page brute par défaut (extraits Tavily + `fetch_page` ciblé sur sources primaires/fiables), appliquer des budgets durs par run et des middlewares de retry/limite/résumé en Phase 3.
 - **Conséquences :** La Phase 1 et la Phase 2 implémenteront ce graphe hybride dans `src/dra/`. Le surcoût d'orchestration reste modéré grâce à l'utilisation ciblée de `fetch_page` et au modèle économique pour la compression.
+
+---
+
+## ADR-002 : Cible de déploiement LangSmith Deployment
+
+- **Date :** 2026-12-01
+- **Statut :** Accepté (validé par l'utilisateur)
+- **Décision :** Cibler **LangSmith Deployment (Agent Server managé)** comme plateforme de déploiement principale.
+- **Conséquences :**
+  - Le graphe exporté par `langgraph.json` (`src/dra/graph.py:graph`) ne doit **pas** instancier de checkpointer ni de store en dur : le serveur LangSmith les injecte automatiquement.
+  - Des hooks/factories optionnels permettent néanmoins d'injecter `AsyncPostgresSaver` ou `MemorySaver` pour le self-host, les tests de reprise (T3.4) et la CI.
+
 
