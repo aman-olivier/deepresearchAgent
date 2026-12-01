@@ -16,6 +16,7 @@
   - `deepagents == 0.7.43`
   - `langsmith == 0.16.3`
   - `langchain-openai == 1.8.5`
+  - `langchain-deepseek == 1.2.1`
   - `langchain-google-genai == 4.5.3`
   - `langchain-anthropic == 1.7.13` (transitif via `deepagents`)
   - `langchain-tavily == 0.2.18`

@@ -58,7 +58,9 @@ def build_baseline_a_agent(
     system_prompt: str = BASELINE_A_SYSTEM_PROMPT,
 ) -> Any:
     """Build the Baseline A graph via `deepagents.create_deep_agent`."""
-    resolved_model: str | BaseChatModel = model or os.getenv("DRA_MODEL_STRONG", "openai:gpt-4.1")
+    resolved_model: str | BaseChatModel = model or os.getenv(
+        "DRA_MODEL_STRONG", "deepseek:deepseek-chat"
+    )
     resolved_tools = list(tools) if tools is not None else [build_tavily_search_tool()]
     return create_deep_agent(
         model=resolved_model,
