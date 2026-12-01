@@ -24,3 +24,26 @@
   - `pydantic-settings == 2.16.3`
   - `structlog == 26.1.0`
 - **Conséquences :** Toutes les implémentations doivent vérifier les signatures exactes installées dans `.venv` plutôt que de se fier à la mémoire d'API antérieures.
+
+---
+
+## ADR-001 : Choix de l'architecture hybride (T0.4)
+
+- **Date :** 2026-12-01
+- **Statut :** Proposé (en attente de validation utilisateur à la porte de la Phase 0)
+- **Contexte :** La Phase 0 (T0.3) a comparé sur `deepseek:deepseek-chat` + Tavily :
+  - **Baseline A** (`create_deep_agent` + `web_search`) sur les **20 questions** du jeu v0 (`evals/results/t03_baseline_a.json`) :
+    - Succès technique : **20/20 (100 %)**, citations présentes : **20/20 (100 %)**
+    - Groundedness moyenne (LLM-juge) : **0,855** (< cible **0,90**), complétude moyenne : **0,866**, taux de réussite juge : **75 % (15/20)**
+    - Coût total : **0,586 USD** (**0,0293 USD/run**), latence moyenne : **38,45 s**
+    - Échecs observés : usage d'agrégateurs SEO/secondaires non vérifiés (`v0-09`, `v0-11`, `v0-13`, `v0-14`), absence de clarification sur question ambiguë (`v0-20` : 45,6 s et 74 K tokens dépensés sans clarifier).
+  - **Baseline B** (`Open Deep Research`, borné à 2 chercheurs × 2 itérations) sur **6 cas représentatifs** (`evals/results/t03_baseline_b.json`) :
+    - Succès technique : **6/6 (100 %)**, citations présentes : **5/6**
+    - Groundedness moyenne : **0,578**, complétude moyenne : **0,400**, taux de réussite juge : **0 % (0/6)**
+    - Coût total (6 cas) : **1,450 USD** (**0,242 USD/run**, soit ~8× Baseline A ; jusqu'à **0,51 USD** et **247,8 s** sur un run complet `v0-05`), latence moyenne : **111,07 s**
+    - Échecs observés : nœud `clarify_with_user` sur-déclenché avec 3–5 questions même sur une question académique précise (`v0-13`) ou sans réponse (`v0-17`) ; explosion d'appels LLM (189–254 appels sur smoke test) liée au résumé systématique des pages brutes ; absence d'étape de vérification des citations.
+- **Décision :** Retenir **l'architecture hybride** décrite en section 4 du plan :
+  1. **Graphe externe déterministe (`StateGraph`)** : `clarify` (≤ 1 question, sortie structurée avec retry) → `brief` → `plan` (validation humaine optionnelle via `interrupt`) → `research` (superviseur + chercheurs `create_agent` en contextes isolés) → `verify` (extraction des affirmations, score de fiabilité des sources, rejet des agrégateurs SEO douteux) → `write` (rédacteur unique citant uniquement des `source_id` vérifiés) → `finalize`.
+  2. **Maîtrise des coûts et de la latence :** ne pas résumer par LLM chaque page brute par défaut (extraits Tavily + `fetch_page` ciblé sur sources primaires/fiables), appliquer des budgets durs par run et des middlewares de retry/limite/résumé en Phase 3.
+- **Conséquences :** La Phase 1 et la Phase 2 implémenteront ce graphe hybride dans `src/dra/`. Le surcoût d'orchestration reste modéré grâce à l'utilisation ciblée de `fetch_page` et au modèle économique pour la compression.
+
