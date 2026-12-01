@@ -11,7 +11,10 @@ from typing import Any
 from deepagents import create_deep_agent
 from langchain_core.language_models.chat_models import BaseChatModel
 from langchain_core.messages import AIMessage, BaseMessage
+from langchain_core.runnables import RunnableConfig
 from langchain_core.tools import BaseTool, tool
+
+from evals.metrics import TokenCostCallbackHandler
 
 BASELINE_A_SYSTEM_PROMPT = """\
 You are a deep research assistant.
@@ -87,9 +90,18 @@ def run_baseline_a_question(
     question: str,
 ) -> BaselineRunResult:
     """Invoke Baseline A on a single question and collect latency/token metrics."""
+    cb = TokenCostCallbackHandler()
+    config: RunnableConfig = {
+        "callbacks": [cb],
+        "tags": ["baseline-a", "deepagents", "t0.3"],
+        "metadata": {"question_id": question_id},
+    }
     start = time.perf_counter()
     try:
-        output = agent.invoke({"messages": [{"role": "user", "content": question}]})
+        output = agent.invoke(
+            {"messages": [{"role": "user", "content": question}]},
+            config=config,
+        )
         elapsed = time.perf_counter() - start
         messages: list[BaseMessage] = output.get("messages", [])
         final_text = ""
@@ -98,6 +110,8 @@ def run_baseline_a_question(
                 final_text = str(msg.content)
                 break
         in_tok, out_tok = _extract_tokens(messages)
+        if cb.input_tokens > 0 or cb.output_tokens > 0:
+            in_tok, out_tok = cb.input_tokens, cb.output_tokens
         return BaselineRunResult(
             question_id=question_id,
             answer=final_text,
@@ -111,7 +125,7 @@ def run_baseline_a_question(
             question_id=question_id,
             answer="",
             latency_seconds=round(elapsed, 3),
-            input_tokens=0,
-            output_tokens=0,
+            input_tokens=cb.input_tokens,
+            output_tokens=cb.output_tokens,
             error=f"{type(exc).__name__}: {exc}",
         )
