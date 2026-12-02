@@ -15,6 +15,7 @@ from dra.config import Settings
 from dra.observability.logging import get_logger
 from dra.prompts import load_prompt
 from dra.providers.models import get_chat_model, invoke_structured
+from dra.providers.quality import curate_sources
 from dra.state import (
     BudgetState,
     ResearchPlan,
@@ -44,7 +45,13 @@ async def verify_node(
     logger = get_logger("dra.nodes.verify")
 
     draft = state.get("draft") or ""
-    sources = state.get("sources", {})
+    raw_sources = state.get("sources", {})
+    curated = curate_sources(raw_sources).curated_sources
+    ordered_sources = sorted(
+        curated.values(),
+        key=lambda s: (-s.reliability_score, s.source_id),
+    )[:35]
+    index_map = {src.source_id: idx for idx, src in enumerate(ordered_sources, start=1)}
     findings = state.get("findings", [])
     rewrite_count = state.get("rewrite_count", 0)
     iteration = state.get("iteration", 0)
@@ -60,16 +67,20 @@ async def verify_node(
             },
         )
 
-    invalid_cites = find_invalid_citations(draft, len(sources))
+    invalid_cites = find_invalid_citations(draft, len(ordered_sources))
     findings_text = (
-        "\n".join(f"- ({f.source_id}) {f.claim} | Evidence: {f.evidence}" for f in findings)
+        "\n".join(
+            f"- [{index_map[f.source_id]}] ({f.source_id}) {f.claim} | Evidence: {f.evidence}"
+            for f in findings
+            if f.source_id in index_map
+        )
         or "None"
     )
     sources_text = (
         "\n".join(
-            f"- {sid}: {src.title or src.url} ({src.url}) "
+            f"[{index_map[src.source_id]}] {src.source_id}: {src.title or src.url} ({src.url}) "
             f"[type={src.source_type}, rel={src.reliability_score}]"
-            for sid, src in sources.items()
+            for src in ordered_sources
         )
         or "None"
     )
@@ -77,8 +88,8 @@ async def verify_node(
     today = datetime.now(UTC).strftime("%Y-%m-%d")
     prompt = load_prompt("verify").format(
         today=today,
-        draft=draft[:15000],
-        findings_text=findings_text[:15000],
+        draft=draft[:18000],
+        findings_text=findings_text[:20000],
         sources_text=sources_text[:8000],
     )
     model = get_chat_model("strong", settings=settings, override_model=model_override)

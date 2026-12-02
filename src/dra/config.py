@@ -55,10 +55,10 @@ class Settings(BaseSettings):
     max_cost_usd: float = Field(default=3.0, gt=0.0)
     cost_alert_ratio: float = Field(default=0.8, gt=0.0, le=1.0)
     max_duration_seconds: int = Field(default=600, ge=10)
-    max_parallel_researchers: int = Field(default=4, ge=1, le=10)
-    max_supervisor_iterations: int = Field(default=3, ge=1, le=10)
-    max_gap_loops: int = Field(default=2, ge=0, le=5)
-    max_tool_calls_per_researcher: int = Field(default=10, ge=1, le=30)
+    max_parallel_researchers: int = Field(default=3, ge=1, le=10)
+    max_supervisor_iterations: int = Field(default=2, ge=1, le=10)
+    max_gap_loops: int = Field(default=1, ge=0, le=5)
+    max_tool_calls_per_researcher: int = Field(default=6, ge=1, le=30)
     max_structured_output_retries: int = Field(default=3, ge=1, le=10)
 
     # Workflow & HITL flags

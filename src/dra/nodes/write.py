@@ -17,12 +17,16 @@ from dra.providers.quality import curate_sources
 from dra.state import BudgetState, Report, ResearchBrief, ResearchState, Source
 
 
-def format_numbered_sources(sources: dict[str, Source]) -> tuple[str, dict[str, int]]:
-    """Order sources by reliability and build `[n]` index mapping."""
+def format_numbered_sources(
+    sources: dict[str, Source],
+    *,
+    max_sources: int = 35,
+) -> tuple[str, dict[str, int]]:
+    """Order sources by reliability (top `max_sources`) and build `[n]` index mapping."""
     ordered = sorted(
         sources.values(),
         key=lambda s: (-s.reliability_score, s.source_id),
-    )
+    )[:max_sources]
     index_map: dict[str, int] = {}
     lines: list[str] = []
     for idx, src in enumerate(ordered, start=1):
@@ -96,15 +100,15 @@ async def write_node(
 
     if "## sources" not in draft_md.lower() and sources_text:
         clean_sources = "\n".join(
-            f"[{index_map[src.source_id]}] {src.title or src.url} - {src.url}"
-            for src in sorted(sources.values(), key=lambda s: index_map[s.source_id])
+            f"[{index_map[sid]}] {sources[sid].title or sources[sid].url} - {sources[sid].url}"
+            for sid in sorted(index_map.keys(), key=lambda k: index_map[k])
         )
         draft_md = f"{draft_md}\n\n## Sources\n{clean_sources}"
 
     report = Report(
         title=brief.title,
         markdown=draft_md,
-        cited_source_ids=list(sources.keys()),
+        cited_source_ids=list(index_map.keys()),
         language=brief.language,
         limitations=limitations,
     )

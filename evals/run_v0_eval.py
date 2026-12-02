@@ -203,7 +203,12 @@ async def evaluate_dra(
     async def _run_one(item: dict[str, Any]) -> None:
         async with sem:
             cb = TokenCostCallbackHandler()
-            configurable: dict[str, Any] = {}
+            configurable: dict[str, Any] = {
+                "max_parallel_researchers": 3,
+                "max_supervisor_iterations": 2,
+                "max_gap_loops": 1,
+                "max_tool_calls_per_researcher": 6,
+            }
             if model:
                 configurable["model_strong"] = model
                 configurable["model_medium"] = model

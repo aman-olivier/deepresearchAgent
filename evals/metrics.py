@@ -128,13 +128,18 @@ def judge_answer(
         .with_structured_output(JudgeVerdict)
         .with_retry(stop_after_attempt=3)
     )
+    trimmed_answer = (
+        answer
+        if len(answer) <= 18000
+        else f"{answer[:11000]}\n\n...[middle omitted]...\n\n{answer[-7000:]}"
+    )
     prompt = JUDGE_PROMPT.format(
         category=question_item["category"],
         language=question_item["language"],
         question=question_item["question"],
         expected_behavior=question_item["expected_behavior"],
         must_cover=", ".join(question_item.get("must_cover", [])),
-        answer=answer[:12000],
+        answer=trimmed_answer,
     )
     try:
         result = llm.invoke(prompt)
