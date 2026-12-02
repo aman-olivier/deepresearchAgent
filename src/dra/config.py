@@ -66,6 +66,8 @@ class Settings(BaseSettings):
     require_plan_approval: bool = False
     enable_verification: bool = True
     enable_pii_redaction: bool = False
+    enable_search_cache: bool = True
+    enable_long_term_memory: bool = False
 
     # Network & security guardrails
     fetch_timeout_seconds: float = Field(default=15.0, gt=0.0, le=120.0)

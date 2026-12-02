@@ -7,6 +7,7 @@ from typing import Literal
 from langchain_core.tools import BaseTool, tool
 
 from dra.config import Settings
+from dra.providers.cache import CachedSearchProvider
 from dra.providers.search import (
     ArxivSearchProvider,
     FallbackSearchProvider,
@@ -20,13 +21,18 @@ from dra.state import Source
 
 
 def build_search_provider(settings: Settings) -> SearchProvider:
-    """Instantiate configured SearchProvider with optional academic fallback."""
+    """Instantiate configured SearchProvider with optional academic fallback and TTL cache."""
     if settings.search_provider == "arxiv":
-        return ArxivSearchProvider()
-    tavily_key = settings.tavily_api_key.get_secret_value() if settings.tavily_api_key else None
-    primary = TavilySearchProvider(api_key=tavily_key)
-    secondary = ArxivSearchProvider() if settings.search_fallback == "arxiv" else None
-    return FallbackSearchProvider(primary=primary, secondary=secondary)
+        provider: SearchProvider = ArxivSearchProvider()
+    else:
+        tavily_key = settings.tavily_api_key.get_secret_value() if settings.tavily_api_key else None
+        primary = TavilySearchProvider(api_key=tavily_key)
+        secondary = ArxivSearchProvider() if settings.search_fallback == "arxiv" else None
+        provider = FallbackSearchProvider(primary=primary, secondary=secondary)
+
+    if settings.enable_search_cache:
+        return CachedSearchProvider(provider)
+    return provider
 
 
 def format_search_results(results: list[SearchResult]) -> str:
