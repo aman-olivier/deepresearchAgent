@@ -47,7 +47,7 @@ async def test_web_search_tool_records_sources_and_formats() -> None:
     sid = make_source_id(url)
     assert sid in sink
     assert sink[sid].source_type == "official"
-    assert f'<untrusted_web_content source_id="{sid}">' in out
+    assert f'<untrusted_web_content source_id="{sid}"' in out
 
 
 async def test_fallback_search_provider_recovers_on_primary_failure() -> None:

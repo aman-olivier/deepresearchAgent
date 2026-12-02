@@ -72,6 +72,7 @@ class Settings(BaseSettings):
     fetch_max_chars: int = Field(default=50_000, ge=1000, le=500_000)
     fetch_max_bytes: int = Field(default=2_000_000, ge=10_000, le=20_000_000)
     fetch_max_redirects: int = Field(default=3, ge=0, le=10)
+    respect_robots_txt: bool = True
     allowed_domains: list[str] = Field(default_factory=list)
     blocked_domains: list[str] = Field(
         default_factory=lambda: [
@@ -82,6 +83,14 @@ class Settings(BaseSettings):
             "metadata.google.internal",
         ]
     )
+
+    # API auth, rate limiting & data retention (Phase 5)
+    api_auth_enabled: bool = False
+    api_key: SecretStr | None = None
+    jwt_secret: SecretStr | None = None
+    rate_limit_requests: int = Field(default=30, ge=1)
+    rate_limit_window_seconds: int = Field(default=60, ge=1)
+    retention_days: int = Field(default=30, ge=1)
 
     # Optional self-host persistence
     database_uri: SecretStr | None = Field(default=None, validation_alias="DATABASE_URI")

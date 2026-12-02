@@ -15,6 +15,7 @@ from dra.providers.search import (
     TavilySearchProvider,
     search_result_to_source,
 )
+from dra.security.sanitize import wrap_untrusted_content
 from dra.state import Source
 
 
@@ -36,13 +37,12 @@ def format_search_results(results: list[SearchResult]) -> str:
     for res in results:
         src = search_result_to_source(res)
         date_str = src.published_date or "unknown"
+        isolated = wrap_untrusted_content(src.source_id, src.url, res.snippet)
         lines.append(
             f"[{src.source_id}] {src.title or src.url}\n"
             f"URL: {src.url} | Domain: {src.domain} | Type: {src.source_type} "
             f"| Reliability: {src.reliability_score} | Date: {date_str}\n"
-            f'<untrusted_web_content source_id="{src.source_id}">\n'
-            f"{res.snippet}\n"
-            f"</untrusted_web_content>"
+            f"{isolated}"
         )
     return "\n\n".join(lines)
 
