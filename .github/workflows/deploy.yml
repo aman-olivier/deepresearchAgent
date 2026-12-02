@@ -1,0 +1,37 @@
+name: Deploy Staging & Prod
+
+on:
+  push:
+    tags:
+      - "v*"
+  workflow_dispatch:
+    inputs:
+      environment:
+        description: "Target environment"
+        required: true
+        default: "staging"
+        type: choice
+        options: [staging, prod]
+
+jobs:
+  build-and-verify:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Install uv
+        uses: astral-sh/setup-uv@v5
+
+      - name: Sync & verify CI gate
+        run: |
+          uv sync --frozen
+          uv run ruff check src evals tests
+          uv run pyright
+          uv run pytest -v
+          uv run python -m evals.ci_gate --sample-size 12 --min-pass-rate 0.9
+
+      - name: Build Docker image
+        run: docker build -t deep-research-agent:${{ github.sha }} .
+
+      - name: Run migration smoke check
+        run: uv run python -m dra.scripts.migrate
