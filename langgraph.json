@@ -1,0 +1,8 @@
+{
+  "dependencies": ["."],
+  "graphs": {
+    "deep_research_agent": "./src/dra/graph.py:graph"
+  },
+  "env": ".env",
+  "python_version": "3.12"
+}
