@@ -15,7 +15,14 @@ typecheck:
 	uv run pyright
 
 test:
-	uv run pytest tests/unit tests/integration tests/resilience -v
+	uv run pytest tests/unit tests/integration tests/resilience tests/adversarial -v
+
+sbom:
+	uv export --format cyclonedx1.5 -o docs/sbom.cdx.json
+
+audit:
+	uv export --format requirements-txt --no-hashes -o .requirements.tmp.txt
+	uvx pip-audit -r .requirements.tmp.txt
 
 eval-gate:
 	uv run python -m evals.ci_gate --sample-size 12 --min-pass-rate 0.9

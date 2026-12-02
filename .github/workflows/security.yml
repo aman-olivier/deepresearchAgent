@@ -1,0 +1,31 @@
+name: Security & Supply Chain
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+  schedule:
+    - cron: "0 4 * * 1"
+
+jobs:
+  security:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Install uv
+        uses: astral-sh/setup-uv@v5
+
+      - name: Sync dependencies
+        run: uv sync --frozen
+
+      - name: Run adversarial security tests
+        run: uv run pytest tests/adversarial -v
+
+      - name: Audit dependencies (pip-audit)
+        run: |
+          uv export --format requirements-txt --no-hashes -o /tmp/reqs.txt
+          uvx pip-audit -r /tmp/reqs.txt
+
+      - name: Generate CycloneDX SBOM
+        run: uv export --format cyclonedx1.5 -o sbom.cdx.json
