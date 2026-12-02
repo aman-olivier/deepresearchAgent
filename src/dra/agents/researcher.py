@@ -1,0 +1,161 @@
+"""Isolated researcher subagent with bounded tool calls and compression (T2.4)."""
+
+from __future__ import annotations
+
+from datetime import UTC, datetime
+from typing import Any
+
+from langchain.agents import create_agent
+from langchain.agents.middleware import ToolCallLimitMiddleware
+from langchain_core.language_models.chat_models import BaseChatModel
+from langchain_core.messages import AIMessage, BaseMessage, HumanMessage
+from langchain_core.runnables import RunnableConfig
+from pydantic import BaseModel, Field
+
+from dra.config import Settings
+from dra.observability.logging import get_logger
+from dra.prompts import load_prompt
+from dra.providers.models import get_chat_model, invoke_structured
+from dra.providers.search import SearchProvider
+from dra.state import BudgetState, Finding, ResearchBrief, ResearchTask, Source
+from dra.tools.fetch import make_fetch_page_tool
+from dra.tools.search import (
+    build_search_provider,
+    make_academic_search_tool,
+    make_web_search_tool,
+)
+from dra.tools.think import think_tool
+
+
+class ResearcherFindings(BaseModel):
+    """Compressed structured findings returned by a single researcher."""
+
+    findings: list[Finding] = Field(default_factory=list)
+
+
+def _sum_token_usage(messages: list[BaseMessage]) -> tuple[int, int]:
+    in_tok = 0
+    out_tok = 0
+    for msg in messages:
+        if isinstance(msg, AIMessage) and msg.usage_metadata:
+            in_tok += int(msg.usage_metadata.get("input_tokens", 0))
+            out_tok += int(msg.usage_metadata.get("output_tokens", 0))
+    return in_tok, out_tok
+
+
+async def run_researcher_task(
+    task: ResearchTask,
+    brief: ResearchBrief,
+    *,
+    settings: Settings,
+    config: RunnableConfig | None = None,
+    search_provider: SearchProvider | None = None,
+    academic_provider: SearchProvider | None = None,
+    researcher_model: BaseChatModel | None = None,
+    compressor_model: BaseChatModel | None = None,
+    extra_middleware: list[Any] | None = None,
+) -> tuple[list[Finding], dict[str, Source], BudgetState]:
+    """Execute one isolated researcher on `task` and return compressed findings + sources."""
+    logger = get_logger("dra.agents.researcher", task_id=task.task_id)
+    source_sink: dict[str, Source] = {}
+
+    provider = search_provider or build_search_provider(settings)
+    tools = [
+        make_web_search_tool(
+            provider, source_sink=source_sink, default_max_results=settings.search_max_results
+        ),
+        make_fetch_page_tool(settings=settings),
+        think_tool,
+    ]
+    if task.preferred_sources in ("academic", "both"):
+        tools.append(
+            make_academic_search_tool(
+                source_sink=source_sink,
+                provider=academic_provider or (search_provider if researcher_model else None),
+            )
+        )
+
+    today = datetime.now(UTC).strftime("%Y-%m-%d")
+    system_prompt = load_prompt("researcher").format(
+        today=today,
+        topic=task.topic,
+        language=brief.language,
+    )
+
+    mw_stack: list[Any] = [
+        ToolCallLimitMiddleware(run_limit=settings.max_tool_calls_per_researcher),
+    ]
+    if extra_middleware:
+        mw_stack.extend(extra_middleware)
+
+    model = get_chat_model("medium", settings=settings, override_model=researcher_model)
+    agent = create_agent(
+        model=model,
+        tools=tools,
+        system_prompt=system_prompt,
+        middleware=mw_stack,
+        name=f"researcher-{task.task_id}",
+    )
+
+    user_prompt = (
+        f"Research objective: {brief.core_question}\n"
+        f"Your assigned sub-topic ({task.task_id}): {task.topic}\n"
+        f"Suggested initial queries: {', '.join(task.queries) or task.topic}\n"
+        "Gather verifiable evidence and cite exact source_id values."
+    )
+
+    result = await agent.ainvoke(
+        {"messages": [HumanMessage(content=user_prompt)]},
+        config=config,
+    )
+    messages: list[BaseMessage] = list(result.get("messages", []))
+    raw_notes = ""
+    for msg in reversed(messages):
+        if isinstance(msg, AIMessage) and msg.content:
+            raw_notes = str(msg.content)
+            break
+
+    in_tok, out_tok = _sum_token_usage(messages)
+
+    # Compress raw researcher notes into validated Finding objects referencing discovered sources
+    comp_model = get_chat_model("economy", settings=settings, override_model=compressor_model)
+    if source_sink and raw_notes:
+        sources_list = "\n".join(
+            f"- {sid}: {src.title or src.url} ({src.url})" for sid, src in source_sink.items()
+        )
+        comp_prompt = (
+            f"Extract concise, evidence-backed Finding items for sub-topic '{task.topic}'.\n"
+            f"ONLY use source_id values from this exact list:\n{sources_list}\n\n"
+            f"Researcher notes:\n{raw_notes[:12000]}"
+        )
+        compressed = await invoke_structured(
+            comp_model,
+            ResearcherFindings,
+            [HumanMessage(content=comp_prompt)],
+            max_retries=settings.max_structured_output_retries,
+            config=config,
+        )
+        valid_findings = [
+            f.model_copy(update={"sub_topic": f.sub_topic or task.task_id})
+            for f in compressed.findings
+            if f.source_id in source_sink
+        ]
+    else:
+        valid_findings = []
+
+    logger.info(
+        "researcher_completed",
+        sources_found=len(source_sink),
+        findings_count=len(valid_findings),
+        input_tokens=in_tok,
+        output_tokens=out_tok,
+    )
+    budget_delta = BudgetState(
+        input_tokens=in_tok,
+        output_tokens=out_tok,
+        llm_calls=max(1, sum(1 for m in messages if isinstance(m, AIMessage))),
+        tool_calls=sum(
+            len(m.tool_calls) for m in messages if isinstance(m, AIMessage) and m.tool_calls
+        ),
+    )
+    return valid_findings, source_sink, budget_delta
