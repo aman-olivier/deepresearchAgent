@@ -34,9 +34,9 @@ def test_v0_dataset_structure_and_categories() -> None:
 def test_deterministic_checks_citations_and_clarification() -> None:
     """Verify deterministic citation and clarification rules."""
     factual = {"category": "factuel_multi_sources"}
-    assert deterministic_checks(factual, "Claim supported [1].\n\n## Sources\n[1] Doc - https://a.b")[
-        "citations_ok"
-    ]
+    assert deterministic_checks(
+        factual, "Claim supported [1].\n\n## Sources\n[1] Doc - https://a.b"
+    )["citations_ok"]
     assert not deterministic_checks(factual, "Unsourced answer without list.")["citations_ok"]
 
     ambiguous = {"category": "ambigue"}

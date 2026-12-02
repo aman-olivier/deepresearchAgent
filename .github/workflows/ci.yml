@@ -1,0 +1,31 @@
+name: CI
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+
+jobs:
+  quality:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Install uv
+        uses: astral-sh/setup-uv@v5
+        with:
+          enable-cache: true
+
+      - name: Set up Python 3.12 and sync dependencies
+        run: uv sync --frozen
+
+      - name: Lint & format check (ruff)
+        run: |
+          uv run ruff check src evals tests
+          uv run ruff format --check src evals tests
+
+      - name: Type check (pyright)
+        run: uv run pyright
+
+      - name: Unit tests (pytest)
+        run: uv run pytest tests/unit -v

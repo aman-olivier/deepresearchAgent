@@ -54,9 +54,7 @@ class TokenCostCallbackHandler(BaseCallbackHandler):
             self.input_tokens += in_tok
             self.output_tokens += out_tok
 
-    def on_tool_start(
-        self, serialized: dict[str, Any], input_str: str, **kwargs: Any
-    ) -> None:
+    def on_tool_start(self, serialized: dict[str, Any], input_str: str, **kwargs: Any) -> None:
         with self._lock:
             self.tool_calls += 1
 
