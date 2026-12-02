@@ -55,6 +55,9 @@ async def test_api_ui_sse_hitl_export_and_feedback(tmp_path: Path) -> None:
         assert ui_resp.status_code == 200 and "Deep Research Agent" in ui_resp.text
         assert "renderMarkdown" in ui_resp.text
         assert "sources-pane" in ui_resp.text
+        assert "stripRedundantSources" in ui_resp.text
+        assert "thumb-up-btn" in ui_resp.text
+        assert "feedback-ack" not in ui_resp.text
 
         # SSE stream with HITL plan approval pause + depth preset + rich telemetry
         sse = await client.get(
