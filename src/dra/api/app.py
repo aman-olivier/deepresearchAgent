@@ -26,31 +26,148 @@ from dra.security.auth import AuthError, SlidingWindowRateLimiter, verify_creden
 UI_PATH = Path(__file__).resolve().parent / "ui.html"
 
 
+def _serialize_sources(state: dict[str, Any]) -> list[dict[str, Any]]:
+    ordered = sorted(
+        (state.get("sources") or {}).values(),
+        key=lambda s: (-s.reliability_score, s.source_id),
+    )
+    return [
+        {
+            "source_id": s.source_id,
+            "title": s.title,
+            "url": s.url,
+            "domain": s.domain,
+            "source_type": s.source_type,
+            "published_date": s.published_date,
+            "snippet": s.snippet,
+            "reliability_score": s.reliability_score,
+        }
+        for s in ordered
+    ]
+
+
+def _serialize_budget(budget: Any) -> dict[str, Any] | None:
+    if budget is None:
+        return None
+    return {
+        "input_tokens": int(getattr(budget, "input_tokens", 0)),
+        "output_tokens": int(getattr(budget, "output_tokens", 0)),
+        "estimated_cost_usd": round(float(getattr(budget, "estimated_cost_usd", 0.0)), 6),
+        "tool_calls": int(getattr(budget, "tool_calls", 0)),
+        "llm_calls": int(getattr(budget, "llm_calls", 0)),
+    }
+
+
+def _summarize_node_update(node_name: str, update: Any) -> dict[str, Any]:
+    """Extract safe UI progress metadata from a LangGraph node update."""
+    if not isinstance(update, dict):
+        return {}
+    info: dict[str, Any] = {}
+    brief = update.get("brief")
+    if brief is not None:
+        info["brief"] = {
+            "title": getattr(brief, "title", ""),
+            "core_question": getattr(brief, "core_question", ""),
+            "sub_questions": list(getattr(brief, "sub_questions", []) or []),
+            "language": getattr(brief, "language", "en"),
+        }
+    plan = update.get("plan")
+    if plan is not None:
+        info["plan"] = {
+            "rationale": getattr(plan, "rationale", ""),
+            "requires_academic_search": bool(getattr(plan, "requires_academic_search", False)),
+            "tasks": [
+                {
+                    "task_id": t.task_id,
+                    "topic": t.topic,
+                    "preferred_sources": t.preferred_sources,
+                    "queries": list(t.queries),
+                }
+                for t in (getattr(plan, "tasks", []) or [])
+            ],
+        }
+    sources = update.get("sources")
+    if isinstance(sources, dict) and sources:
+        info["sources"] = _serialize_sources({"sources": sources})
+    findings = update.get("findings")
+    if isinstance(findings, list) and findings:
+        info["findings_added"] = len(findings)
+    gaps = update.get("gaps")
+    if isinstance(gaps, list):
+        info["gaps"] = list(gaps)
+    verification = update.get("verification")
+    if verification is not None:
+        items = list(getattr(verification, "items", []) or [])
+        info["verification"] = {
+            "supported_ratio": round(float(getattr(verification, "supported_ratio", 1.0)), 3),
+            "needs_rewrite": bool(getattr(verification, "needs_rewrite", False)),
+            "total_claims": len(items),
+            "verified_claims": sum(1 for item in items if item.verdict == "supported"),
+        }
+    budget = update.get("budget")
+    if budget is not None:
+        info["budget"] = _serialize_budget(budget)
+    if node_name == "clarify" and update.get("clarification") is not None:
+        clar = update["clarification"]
+        info["clarification"] = {
+            "need_clarification": bool(getattr(clar, "need_clarification", False)),
+            "question": getattr(clar, "question", ""),
+        }
+    return info
+
+
 def _format_run_response(thread_id: str, run_id: str, state: dict[str, Any]) -> dict[str, Any]:
+    brief = state.get("brief")
+    plan = state.get("plan")
+    verification = state.get("verification")
+    budget_data = _serialize_budget(state.get("budget"))
+    extra: dict[str, Any] = {}
+    if brief is not None:
+        extra["brief"] = {
+            "title": getattr(brief, "title", ""),
+            "core_question": getattr(brief, "core_question", ""),
+            "sub_questions": list(getattr(brief, "sub_questions", []) or []),
+        }
+    if plan is not None:
+        extra["plan"] = {
+            "rationale": getattr(plan, "rationale", ""),
+            "tasks": [
+                {
+                    "task_id": t.task_id,
+                    "topic": t.topic,
+                    "preferred_sources": t.preferred_sources,
+                    "queries": list(t.queries),
+                }
+                for t in (getattr(plan, "tasks", []) or [])
+            ],
+        }
+    if verification is not None:
+        items = list(getattr(verification, "items", []) or [])
+        extra["verification"] = {
+            "supported_ratio": round(float(getattr(verification, "supported_ratio", 1.0)), 3),
+            "total_claims": len(items),
+            "verified_claims": sum(1 for item in items if item.verdict == "supported"),
+        }
+    if budget_data is not None:
+        extra["budget"] = budget_data
+
     if "__interrupt__" in state and state["__interrupt__"]:
         return {
             "status": "awaiting_plan_approval",
             "thread_id": thread_id,
             "run_id": run_id,
             "interrupt": state["__interrupt__"][0].value,
+            **extra,
         }
     report = state.get("report")
     if report is not None:
-        sources = [
-            {
-                "source_id": s.source_id,
-                "title": s.title,
-                "url": s.url,
-                "reliability_score": s.reliability_score,
-            }
-            for s in state.get("sources", {}).values()
-        ]
         return {
             "status": "completed",
             "thread_id": thread_id,
             "run_id": run_id,
             "report_markdown": report.markdown,
-            "sources": sources,
+            "sources": _serialize_sources(state),
+            **extra,
         }
     clar = state.get("clarification")
     if clar and clar.need_clarification:
@@ -59,6 +176,7 @@ def _format_run_response(thread_id: str, run_id: str, state: dict[str, Any]) -> 
             "thread_id": thread_id,
             "run_id": run_id,
             "question": clar.question,
+            **extra,
         }
     last_text = str(state["messages"][-1].content) if state.get("messages") else ""
     return {
@@ -66,7 +184,8 @@ def _format_run_response(thread_id: str, run_id: str, state: dict[str, Any]) -> 
         "thread_id": thread_id,
         "run_id": run_id,
         "report_markdown": last_text,
-        "sources": [],
+        "sources": _serialize_sources(state),
+        **extra,
     }
 
 
@@ -133,11 +252,39 @@ def create_app(
         if not question:
             return JSONResponse({"error": "Missing 'question' query param"}, status_code=400)
         require_plan = request.query_params.get("require_plan_approval", "false").lower() == "true"
+        configurable: dict[str, Any] = {"require_plan_approval": require_plan}
+        allow_clar = request.query_params.get("allow_clarification")
+        if allow_clar is not None:
+            configurable["allow_clarification"] = allow_clar.lower() == "true"
+        depth = request.query_params.get("depth", "").lower()
+        depth_presets: dict[str, dict[str, int]] = {
+            "fast": {
+                "max_parallel_researchers": 2,
+                "max_supervisor_iterations": 1,
+                "max_gap_loops": 0,
+                "max_tool_calls_per_researcher": 4,
+            },
+            "balanced": {
+                "max_parallel_researchers": 3,
+                "max_supervisor_iterations": 2,
+                "max_gap_loops": 1,
+                "max_tool_calls_per_researcher": 6,
+            },
+            "deep": {
+                "max_parallel_researchers": 4,
+                "max_supervisor_iterations": 3,
+                "max_gap_loops": 2,
+                "max_tool_calls_per_researcher": 8,
+            },
+        }
+        if depth in depth_presets:
+            configurable.update(depth_presets[depth])
+
         run_id = str(uuid.uuid4())
         cfg = build_trace_config(
             run_id=run_id,
             thread_id=thread_id,
-            configurable={"require_plan_approval": require_plan},
+            configurable=configurable,
         )
 
         async def _events() -> AsyncIterator[str]:
@@ -147,8 +294,13 @@ def create_app(
                     config=cfg,
                     stream_mode="updates",
                 ):
-                    for node_name in chunk:
-                        yield f"data: {json.dumps({'event': 'phase', 'node': node_name})}\n\n"
+                    for node_name, update in chunk.items():
+                        event_data = {
+                            "event": "phase",
+                            "node": node_name,
+                            **_summarize_node_update(node_name, update),
+                        }
+                        yield f"data: {json.dumps(event_data)}\n\n"
                 snapshot = await dra_graph.aget_state(cfg)
                 state_vals = dict(snapshot.values)
                 if snapshot.tasks and snapshot.tasks[0].interrupts:

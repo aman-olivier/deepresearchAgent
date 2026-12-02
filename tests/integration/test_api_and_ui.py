@@ -53,14 +53,23 @@ async def test_api_ui_sse_hitl_export_and_feedback(tmp_path: Path) -> None:
 
         ui_resp = await client.get("/")
         assert ui_resp.status_code == 200 and "Deep Research Agent" in ui_resp.text
+        assert "renderMarkdown" in ui_resp.text
+        assert "sources-pane" in ui_resp.text
 
-        # SSE stream with HITL plan approval pause
+        # SSE stream with HITL plan approval pause + depth preset + rich telemetry
         sse = await client.get(
             "/api/runs/thr-api-1/stream",
-            params={"question": "Compare DuckDB and Polars", "require_plan_approval": "true"},
+            params={
+                "question": "Compare DuckDB and Polars",
+                "require_plan_approval": "true",
+                "allow_clarification": "false",
+                "depth": "fast",
+            },
         )
         assert sse.status_code == 200
         assert "awaiting_plan_approval" in sse.text
+        assert '"brief"' in sse.text
+        assert '"tasks"' in sse.text
 
         # Resume after plan approval
         resumed = await client.post("/api/runs/thr-api-1/resume", json={"approved": True})
@@ -68,6 +77,8 @@ async def test_api_ui_sse_hitl_export_and_feedback(tmp_path: Path) -> None:
         body = resumed.json()
         assert body["status"] == "completed"
         assert "[1]" in body["report_markdown"]
+        assert body["verification"]["supported_ratio"] == 1.0
+        assert body["sources"][0]["domain"] == "duckdb.org"
 
         # Export Markdown and PDF
         md_resp = await client.get("/api/runs/thr-api-1/export", params={"format": "md"})
