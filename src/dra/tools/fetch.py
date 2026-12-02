@@ -10,6 +10,7 @@ from pydantic import BaseModel
 
 from dra.config import Settings
 from dra.providers.search import make_source_id
+from dra.security.robots import is_url_allowed_by_robots
 from dra.security.sanitize import html_to_clean_text, wrap_untrusted_content
 from dra.security.ssrf import UnsafeURLError, validate_public_url
 
@@ -64,6 +65,22 @@ async def fetch_page_content(
         client_kwargs["transport"] = transport
 
     current_url = safe_url
+    if cfg.respect_robots_txt:
+        allowed = await is_url_allowed_by_robots(
+            current_url,
+            user_agent=f"DeepResearchAgent/{cfg.app_version}",
+            timeout=min(5.0, cfg.fetch_timeout_seconds),
+            transport=transport,
+        )
+        if not allowed:
+            return PageContent(
+                ok=False,
+                url=current_url,
+                source_id=source_id,
+                error_kind="Blocked",
+                error_detail="Disallowed by robots.txt",
+            )
+
     try:
         async with httpx.AsyncClient(**client_kwargs) as client:  # type: ignore[arg-type]
             for _ in range(cfg.fetch_max_redirects + 1):
