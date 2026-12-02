@@ -226,4 +226,5 @@ class ResearchState(MessagesState):
     report: Report | None
     budget: Annotated[BudgetState, merge_budget]
     iteration: int
+    rewrite_count: int
     prompt_hashes: dict[str, str]

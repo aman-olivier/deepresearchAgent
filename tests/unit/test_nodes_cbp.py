@@ -79,6 +79,7 @@ def _empty_state(text: str, **overrides: Any) -> ResearchState:
         "report": None,
         "budget": BudgetState(),
         "iteration": 0,
+        "rewrite_count": 0,
         "prompt_hashes": {},
     }
     base.update(overrides)  # type: ignore[typeddict-item]

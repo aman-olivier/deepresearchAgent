@@ -100,6 +100,7 @@ def _state(**overrides: Any) -> ResearchState:
         "report": None,
         "budget": BudgetState(),
         "iteration": 0,
+        "rewrite_count": 0,
         "prompt_hashes": {},
     }
     base.update(overrides)  # type: ignore[typeddict-item]
@@ -167,7 +168,7 @@ async def test_assess_gaps_respects_max_gap_loops() -> None:
         {"configurable": {"max_gap_loops": 2, "max_supervisor_iterations": 3}},
         model_override=fake_judge,
     )
-    assert cmd_stop.goto == "verify"
+    assert cmd_stop.goto == "write"
 
 
 async def test_write_and_finalize_emit_numbered_report_with_limitations() -> None:

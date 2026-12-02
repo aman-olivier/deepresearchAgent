@@ -160,7 +160,7 @@ async def assess_gaps_node(
     config: RunnableConfig,
     *,
     model_override: BaseChatModel | None = None,
-) -> Command[Literal["research_wave", "verify"]]:
+) -> Command[Literal["research_wave", "write"]]:
     """Evaluate collected findings against the brief and loop up to `max_gap_loops`."""
     settings = Settings.from_runnable_config(config)
     logger = get_logger("dra.agents.supervisor")
@@ -175,7 +175,7 @@ async def assess_gaps_node(
             max_waves=max_waves,
             budget_exhausted=budget.budget_exhausted,
         )
-        return Command(goto="verify", update={"gaps": []})
+        return Command(goto="write", update={"gaps": []})
 
     brief = state.get("brief") or ResearchBrief(
         title="Research", core_question="Answer user query."
@@ -221,7 +221,7 @@ async def assess_gaps_node(
         )
 
     logger.info("gap_loop_sufficient", findings_total=len(findings))
-    return Command(goto="verify", update={"gaps": []})
+    return Command(goto="write", update={"gaps": []})
 
 
 def make_research_wave_node(
@@ -249,7 +249,7 @@ def make_assess_gaps_node(model_override: BaseChatModel | None = None) -> Any:
 
     async def _node(
         state: ResearchState, config: RunnableConfig
-    ) -> Command[Literal["research_wave", "verify"]]:
+    ) -> Command[Literal["research_wave", "write"]]:
         return await assess_gaps_node(state, config, model_override=model_override)
 
     return _node

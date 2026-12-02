@@ -70,7 +70,7 @@ async def plan_node(
         elif isinstance(decision, dict) and isinstance(decision.get("tasks"), list):
             plan = ResearchPlan.model_validate({**plan.model_dump(), "tasks": decision["tasks"]})
 
-    return {"brief": brief, "plan": plan, "iteration": 0}
+    return {"brief": brief, "plan": plan, "iteration": 0, "rewrite_count": 0}
 
 
 def make_plan_node(model_override: BaseChatModel | None = None) -> Any:

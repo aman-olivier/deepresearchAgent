@@ -58,9 +58,9 @@ def build_graph(
     builder.add_edge("brief", "plan")
     builder.add_edge("plan", "research_wave")
     builder.add_edge("research_wave", "assess_gaps")
-    # `assess_gaps` returns Command(goto="research_wave" | "verify")
-    builder.add_edge("verify", "write")
-    builder.add_edge("write", "finalize")
+    # `assess_gaps` returns Command(goto="research_wave" | "write")
+    builder.add_edge("write", "verify")
+    # `verify` returns Command(goto="research_wave" | "write" | "finalize")
     builder.add_edge("finalize", END)
 
     return builder.compile(checkpointer=checkpointer, store=store)

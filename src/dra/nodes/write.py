@@ -13,6 +13,7 @@ from dra.config import Settings
 from dra.observability.logging import get_logger
 from dra.prompts import load_prompt
 from dra.providers.models import get_chat_model
+from dra.providers.quality import curate_sources
 from dra.state import BudgetState, Report, ResearchBrief, ResearchState, Source
 
 
@@ -44,7 +45,9 @@ async def write_node(
         title="Research Report", core_question="Answer the user's question."
     )
     findings = state.get("findings", [])
-    sources = state.get("sources", {})
+    raw_sources = state.get("sources", {})
+    quality_summary = curate_sources(raw_sources)
+    sources = quality_summary.curated_sources
     budget = state.get("budget") or BudgetState()
 
     sources_text, index_map = format_numbered_sources(sources)
@@ -62,6 +65,20 @@ async def write_node(
         limitations.append(f"Research stopped early due to budget/time limit: {budget.stop_reason}")
     if state.get("gaps"):
         limitations.append("Remaining open gaps: " + "; ".join(state["gaps"]))
+    if quality_summary.diversity_warning:
+        limitations.append(quality_summary.diversity_warning)
+    verification = state.get("verification")
+    if verification and verification.needs_rewrite:
+        bad_claims = [
+            f"- [{item.verdict}] {item.claim} ({item.note})"
+            for item in verification.items
+            if item.verdict != "supported"
+        ]
+        if bad_claims:
+            limitations.append(
+                "Verification audit — remove or rewrite these unsupported/contradictory claims:\n"
+                + "\n".join(bad_claims)
+            )
 
     today = datetime.now(UTC).strftime("%Y-%m-%d")
     prompt = load_prompt("write").format(

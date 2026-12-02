@@ -24,6 +24,7 @@ from dra.state import (
     ResearchBrief,
     ResearchPlan,
     ResearchTask,
+    VerificationReport,
 )
 
 
@@ -85,6 +86,8 @@ class _CrashingGapRouterModel(BaseChatModel):
                 if self.gap_calls == 1:
                     raise RuntimeError("Simulated process kill mid-research")
                 return GapAssessment(sufficient=True, gaps=[])
+            if schema is VerificationReport:
+                return VerificationReport(items=[], supported_ratio=1.0, needs_rewrite=False)
             if schema is ResearcherFindings:
                 return ResearcherFindings(
                     findings=[
