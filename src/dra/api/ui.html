@@ -1,0 +1,114 @@
+<!doctype html>
+<html lang="fr">
+<head>
+  <meta charset="utf-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1" />
+  <title>Deep Research Agent</title>
+  <style>
+    body { font-family: system-ui, sans-serif; max-width: 900px; margin: 2rem auto; padding: 0 1rem; color: #111; }
+    textarea, input { width: 100%; padding: 0.6rem; margin: 0.4rem 0; box-sizing: border-box; }
+    button { padding: 0.5rem 1rem; margin-right: 0.5rem; cursor: pointer; }
+    .box { border: 1px solid #ddd; border-radius: 8px; padding: 1rem; margin-top: 1rem; }
+    .hidden { display: none; }
+    pre { white-space: pre-wrap; background: #f8f9fa; padding: 1rem; border-radius: 6px; }
+  </style>
+</head>
+<body>
+  <h1>Deep Research Agent</h1>
+  <textarea id="question" rows="3" placeholder="Posez votre question de recherche (FR ou EN)..."></textarea>
+  <label><input type="checkbox" id="hitl" style="width:auto;" /> Valider le plan avant la recherche</label><br/>
+  <button onclick="startRun()">Lancer la recherche</button>
+
+  <div id="status-box" class="box hidden">
+    <strong>Progression :</strong> <span id="phase-status">-</span>
+  </div>
+
+  <div id="plan-box" class="box hidden">
+    <h3>Validation du plan</h3>
+    <pre id="plan-preview"></pre>
+    <button onclick="resumePlan(true)">Approuver le plan</button>
+    <button onclick="resumePlan(false)">Ajuster</button>
+  </div>
+
+  <div id="report-box" class="box hidden">
+    <div>
+      <button onclick="exportReport('md')">Exporter Markdown</button>
+      <button onclick="exportReport('pdf')">Exporter PDF</button>
+      <button onclick="sendFeedback(1)">👍 Utile</button>
+      <button onclick="sendFeedback(0)">👎 À améliorer</button>
+    </div>
+    <pre id="report-content"></pre>
+    <h4>Sources</h4>
+    <ul id="sources-list"></ul>
+  </div>
+
+  <script>
+    let currentThreadId = null;
+    let currentRunId = null;
+
+    function startRun() {
+      const q = document.getElementById("question").value.trim();
+      if (!q) return;
+      const hitl = document.getElementById("hitl").checked;
+      currentThreadId = currentThreadId || crypto.randomUUID();
+      document.getElementById("status-box").classList.remove("hidden");
+      document.getElementById("phase-status").textContent = "Démarrage...";
+      const url = `/api/runs/${currentThreadId}/stream?question=${encodeURIComponent(q)}&require_plan_approval=${hitl}`;
+      const es = new EventSource(url);
+      es.onmessage = (ev) => {
+        const msg = JSON.parse(ev.data);
+        if (msg.event === "phase") {
+          document.getElementById("phase-status").textContent = msg.node;
+        } else if (msg.event === "done") {
+          es.close();
+          renderResult(msg.payload);
+        }
+      };
+    }
+
+    function renderResult(data) {
+      currentRunId = data.run_id || currentThreadId;
+      if (data.status === "awaiting_plan_approval") {
+        document.getElementById("plan-box").classList.remove("hidden");
+        document.getElementById("plan-preview").textContent = JSON.stringify(data.interrupt, null, 2);
+      } else if (data.status === "clarification_needed") {
+        document.getElementById("phase-status").textContent = "Clarification : " + data.question;
+      } else {
+        document.getElementById("plan-box").classList.add("hidden");
+        document.getElementById("report-box").classList.remove("hidden");
+        document.getElementById("report-content").textContent = data.report_markdown || "";
+        const ul = document.getElementById("sources-list");
+        ul.innerHTML = "";
+        (data.sources || []).forEach((s) => {
+          const li = document.createElement("li");
+          li.textContent = `[${s.source_id}] ${s.title || s.url} — ${s.url}`;
+          ul.appendChild(li);
+        });
+      }
+    }
+
+    async function resumePlan(approved) {
+      const resp = await fetch(`/api/runs/${currentThreadId}/resume`, {
+        method: "POST",
+        headers: {"Content-Type": "application/json"},
+        body: JSON.stringify({approved}),
+      });
+      renderResult(await resp.json());
+    }
+
+    function exportReport(fmt) {
+      if (!currentThreadId) return;
+      window.open(`/api/runs/${currentThreadId}/export?format=${fmt}`, "_blank");
+    }
+
+    async function sendFeedback(score) {
+      await fetch("/api/feedback", {
+        method: "POST",
+        headers: {"Content-Type": "application/json"},
+        body: JSON.stringify({run_id: currentRunId || "unknown", score}),
+      });
+      alert("Merci pour votre retour !");
+    }
+  </script>
+</body>
+</html>
