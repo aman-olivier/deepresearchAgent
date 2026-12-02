@@ -15,9 +15,12 @@ typecheck:
 	uv run pyright
 
 test:
-	uv run pytest tests/unit -v
+	uv run pytest tests/unit tests/integration tests/resilience -v
 
-ci: lint typecheck test
+eval-gate:
+	uv run python -m evals.ci_gate --sample-size 12 --min-pass-rate 0.9
+
+ci: lint typecheck test eval-gate
 
 dev:
 	uv run langgraph dev --no-browser
