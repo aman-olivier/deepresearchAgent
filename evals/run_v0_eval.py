@@ -13,7 +13,7 @@ from dotenv import load_dotenv
 
 from evals.baseline_a import BaselineRunResult, build_baseline_a_agent, run_baseline_a_question
 from evals.baseline_b import run_baseline_b_question
-from evals.metrics import estimate_cost_usd, judge_answer
+from evals.metrics import TokenCostCallbackHandler, estimate_cost_usd, judge_answer
 
 DEFAULT_DATASET_PATH = Path(__file__).parent / "datasets" / "v0_questions.json"
 CITATION_RE = re.compile(r"\[\d+\]")
@@ -179,11 +179,92 @@ async def evaluate_baseline_b(
     return _summarize_runs("baseline_b", rows)
 
 
+async def evaluate_dra(
+    dataset: list[dict[str, Any]],
+    model: str | None = None,
+    use_judge: bool = True,
+    concurrency: int = 2,
+    checkpoint_path: Path | None = None,
+) -> dict[str, Any]:
+    """Run the hybrid DRA workflow (`dra.graph`) on the dataset."""
+    import time
+
+    from langchain_core.messages import HumanMessage
+    from langgraph.checkpoint.memory import MemorySaver
+
+    from dra.graph import build_graph
+    from dra.observability.tracing import build_trace_config
+
+    sem = asyncio.Semaphore(concurrency)
+    lock = asyncio.Lock()
+    rows: list[dict[str, Any]] = []
+    dra_graph = build_graph(checkpointer=MemorySaver())
+
+    async def _run_one(item: dict[str, Any]) -> None:
+        async with sem:
+            cb = TokenCostCallbackHandler()
+            configurable: dict[str, Any] = {}
+            if model:
+                configurable["model_strong"] = model
+                configurable["model_medium"] = model
+                configurable["model_economy"] = model
+            cfg = build_trace_config(
+                run_id=f"eval-{item['id']}",
+                thread_id=f"eval-dra-{item['id']}",
+                extra_tags=["eval-v0", "hybrid-dra"],
+                extra_metadata={"question_id": item["id"]},
+                configurable=configurable,
+            )
+            cfg["callbacks"] = [cb]
+            start = time.perf_counter()
+            answer = ""
+            error: str | None = None
+            try:
+                out = await asyncio.wait_for(
+                    dra_graph.ainvoke(
+                        {"messages": [HumanMessage(content=item["question"])]}, config=cfg
+                    ),
+                    timeout=300.0,
+                )
+                if out.get("report") is not None:
+                    answer = str(out["report"].markdown)
+                elif out.get("messages"):
+                    answer = str(out["messages"][-1].content)
+            except Exception as exc:  # noqa: BLE001
+                error = f"{type(exc).__name__}: {exc}"
+            elapsed = time.perf_counter() - start
+            res = BaselineRunResult(
+                question_id=item["id"],
+                answer=answer,
+                latency_seconds=round(elapsed, 3),
+                input_tokens=cb.input_tokens,
+                output_tokens=cb.output_tokens,
+                error=error,
+            )
+            row = _record_row(item, res, use_judge=use_judge, model=model)
+            async with lock:
+                rows.append(row)
+                if checkpoint_path is not None:
+                    checkpoint_path.parent.mkdir(parents=True, exist_ok=True)
+                    checkpoint_path.write_text(
+                        json.dumps(
+                            {"dra": _summarize_runs("dra", rows)},
+                            indent=2,
+                            ensure_ascii=False,
+                        ),
+                        encoding="utf-8",
+                    )
+
+    await asyncio.gather(*(_run_one(item) for item in dataset))
+    rows.sort(key=lambda r: r["id"])
+    return _summarize_runs("dra", rows)
+
+
 def main() -> None:
-    """CLI entrypoint to run T0.3 baselines on the v0 dataset."""
+    """CLI entrypoint to run T0.3 baselines or hybrid DRA on the v0 dataset."""
     load_dotenv(override=True)
-    parser = argparse.ArgumentParser(description="Run T0.3 baselines on v0 dataset.")
-    parser.add_argument("--baseline", choices=["a", "b", "both"], default="both")
+    parser = argparse.ArgumentParser(description="Run T0.3 baselines or hybrid DRA on v0 dataset.")
+    parser.add_argument("--baseline", choices=["a", "b", "both", "dra"], default="both")
     parser.add_argument("--limit", type=int, default=None, help="Limit number of questions.")
     parser.add_argument(
         "--ids",
@@ -212,6 +293,12 @@ def main() -> None:
     if args.baseline in ("b", "both"):
         report["baseline_b"] = asyncio.run(
             evaluate_baseline_b(
+                dataset, model=args.model, use_judge=use_judge, checkpoint_path=args.output
+            )
+        )
+    if args.baseline == "dra":
+        report["dra"] = asyncio.run(
+            evaluate_dra(
                 dataset, model=args.model, use_judge=use_judge, checkpoint_path=args.output
             )
         )
