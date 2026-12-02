@@ -98,3 +98,23 @@ async def test_api_ui_sse_hitl_export_and_feedback(tmp_path: Path) -> None:
     assert fb["sent_to_langsmith"] is True
     assert len(recorded) == 1
     assert q_path.is_file()
+
+
+async def test_sse_stream_emits_error_event_on_failure() -> None:
+    """Verify SSE endpoint emits a clean `error` event instead of crashing ASGI."""
+
+    class _FailingGraph:
+        async def astream(self, *_args: Any, **_kwargs: Any) -> Any:
+            raise RuntimeError("boom during run")
+            yield {}  # pragma: no cover
+
+    app = create_app(
+        graph_instance=_FailingGraph(),
+        settings_override=Settings(api_auth_enabled=False),
+    )
+    transport = httpx.ASGITransport(app=app)
+    async with httpx.AsyncClient(transport=transport, base_url="http://test") as client:
+        resp = await client.get("/api/runs/thr-err/stream", params={"question": "test"})
+        assert resp.status_code == 200
+        assert '"event": "error"' in resp.text
+        assert "boom during run" in resp.text

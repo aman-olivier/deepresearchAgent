@@ -46,23 +46,41 @@
     let currentThreadId = null;
     let currentRunId = null;
 
+    let activeEventSource = null;
+
     function startRun() {
       const q = document.getElementById("question").value.trim();
       if (!q) return;
+      if (activeEventSource) {
+        activeEventSource.close();
+        activeEventSource = null;
+      }
       const hitl = document.getElementById("hitl").checked;
       currentThreadId = currentThreadId || crypto.randomUUID();
       document.getElementById("status-box").classList.remove("hidden");
+      document.getElementById("plan-box").classList.add("hidden");
+      document.getElementById("report-box").classList.add("hidden");
       document.getElementById("phase-status").textContent = "Démarrage...";
       const url = `/api/runs/${currentThreadId}/stream?question=${encodeURIComponent(q)}&require_plan_approval=${hitl}`;
       const es = new EventSource(url);
+      activeEventSource = es;
       es.onmessage = (ev) => {
         const msg = JSON.parse(ev.data);
         if (msg.event === "phase") {
           document.getElementById("phase-status").textContent = msg.node;
+        } else if (msg.event === "error") {
+          es.close();
+          activeEventSource = null;
+          document.getElementById("phase-status").textContent = "Erreur : " + (msg.error || "inconnue");
         } else if (msg.event === "done") {
           es.close();
+          activeEventSource = null;
           renderResult(msg.payload);
         }
+      };
+      es.onerror = () => {
+        es.close();
+        activeEventSource = null;
       };
     }
 

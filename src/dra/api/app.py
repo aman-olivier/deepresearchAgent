@@ -76,6 +76,8 @@ def create_app(
     settings_override: Settings | None = None,
 ) -> Starlette:
     """Create the ASGI Starlette application wrapping the DRA graph."""
+    if settings_override is None:
+        get_settings().export_to_environ()
     checkpointer = MemorySaver()
     dra_graph = graph_instance or build_graph(checkpointer=checkpointer)
     artifacts: dict[str, dict[str, Any]] = {}
@@ -139,20 +141,23 @@ def create_app(
         )
 
         async def _events() -> AsyncIterator[str]:
-            async for chunk in dra_graph.astream(
-                {"messages": [HumanMessage(content=question)]},
-                config=cfg,
-                stream_mode="updates",
-            ):
-                for node_name in chunk:
-                    yield f"data: {json.dumps({'event': 'phase', 'node': node_name})}\n\n"
-            snapshot = await dra_graph.aget_state(cfg)
-            state_vals = dict(snapshot.values)
-            if snapshot.tasks and snapshot.tasks[0].interrupts:
-                state_vals["__interrupt__"] = snapshot.tasks[0].interrupts
-            payload = _format_run_response(thread_id, run_id, state_vals)
-            artifacts[thread_id] = payload
-            yield f"data: {json.dumps({'event': 'done', 'payload': payload})}\n\n"
+            try:
+                async for chunk in dra_graph.astream(
+                    {"messages": [HumanMessage(content=question)]},
+                    config=cfg,
+                    stream_mode="updates",
+                ):
+                    for node_name in chunk:
+                        yield f"data: {json.dumps({'event': 'phase', 'node': node_name})}\n\n"
+                snapshot = await dra_graph.aget_state(cfg)
+                state_vals = dict(snapshot.values)
+                if snapshot.tasks and snapshot.tasks[0].interrupts:
+                    state_vals["__interrupt__"] = snapshot.tasks[0].interrupts
+                payload = _format_run_response(thread_id, run_id, state_vals)
+                artifacts[thread_id] = payload
+                yield f"data: {json.dumps({'event': 'done', 'payload': payload})}\n\n"
+            except Exception as exc:
+                yield f"data: {json.dumps({'event': 'error', 'error': str(exc)})}\n\n"
 
         return StreamingResponse(_events(), media_type="text/event-stream")
 

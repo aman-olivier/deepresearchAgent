@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import os
 from functools import lru_cache
 from typing import Any, Literal
 
@@ -113,6 +114,24 @@ class Settings(BaseSettings):
         if not overrides:
             return base
         return base.model_copy(update=overrides)
+
+    def export_to_environ(self) -> None:
+        """Populate missing standard provider/tracing env vars from loaded settings."""
+        secret_pairs = (
+            ("DEEPSEEK_API_KEY", self.deepseek_api_key),
+            ("OPENAI_API_KEY", self.openai_api_key),
+            ("GOOGLE_API_KEY", self.google_api_key),
+            ("ANTHROPIC_API_KEY", self.anthropic_api_key),
+            ("TAVILY_API_KEY", self.tavily_api_key),
+            ("LANGSMITH_API_KEY", self.langsmith_api_key),
+        )
+        for env_name, secret in secret_pairs:
+            if secret is not None:
+                val = secret.get_secret_value().strip()
+                if val:
+                    os.environ.setdefault(env_name, val)
+        os.environ.setdefault("LANGSMITH_PROJECT", self.langsmith_project)
+        os.environ.setdefault("LANGSMITH_TRACING", "true" if self.langsmith_tracing else "false")
 
 
 @lru_cache(maxsize=1)

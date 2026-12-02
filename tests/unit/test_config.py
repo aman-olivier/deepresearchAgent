@@ -4,8 +4,10 @@ from __future__ import annotations
 
 import pytest
 from langchain_core.runnables import RunnableConfig
+from pydantic import SecretStr
 
 from dra.config import Settings, get_settings
+from dra.providers.models import get_chat_model, resolve_api_key
 
 
 def test_settings_defaults_and_env_override(monkeypatch: pytest.MonkeyPatch) -> None:
@@ -40,3 +42,24 @@ def test_settings_from_runnable_config_overrides(monkeypatch: pytest.MonkeyPatch
     assert effective.require_plan_approval is True
     assert effective.max_cost_usd == 3.0
     get_settings.cache_clear()
+
+
+def test_export_to_environ_and_get_chat_model_from_settings(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Verify `.env` Settings API key works even when `os.environ` lacks `DEEPSEEK_API_KEY`."""
+    import os
+
+    monkeypatch.delenv("DEEPSEEK_API_KEY", raising=False)
+    monkeypatch.delenv("TAVILY_API_KEY", raising=False)
+    s = Settings(
+        deepseek_api_key=SecretStr("sk-from-settings"),
+        tavily_api_key=SecretStr("tvly-from-settings"),
+    )
+    assert resolve_api_key("deepseek:deepseek-chat", s) == "sk-from-settings"
+    model = get_chat_model("strong", settings=s)
+    assert model is not None
+
+    s.export_to_environ()
+    assert os.environ.get("DEEPSEEK_API_KEY") == "sk-from-settings"
+    assert os.environ.get("TAVILY_API_KEY") == "tvly-from-settings"
