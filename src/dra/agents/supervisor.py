@@ -101,6 +101,7 @@ async def research_wave_node(
 
     tasks = plan.tasks[: settings.max_parallel_researchers]
     sem = asyncio.Semaphore(settings.max_parallel_researchers)
+    deadline = budget.deadline_epoch or (budget.started_at_epoch + settings.max_duration_seconds)
 
     async def _bounded_run(
         task: ResearchTask,
@@ -114,6 +115,7 @@ async def research_wave_node(
                 search_provider=search_provider,
                 researcher_model=researcher_model,
                 compressor_model=compressor_model,
+                deadline_epoch=deadline,
             )
 
     wave_results = await asyncio.gather(*(_bounded_run(t) for t in tasks))

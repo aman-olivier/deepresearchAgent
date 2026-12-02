@@ -6,13 +6,13 @@ from datetime import UTC, datetime
 from typing import Any
 
 from langchain.agents import create_agent
-from langchain.agents.middleware import ToolCallLimitMiddleware
 from langchain_core.language_models.chat_models import BaseChatModel
 from langchain_core.messages import AIMessage, BaseMessage, HumanMessage
 from langchain_core.runnables import RunnableConfig
 from pydantic import BaseModel, Field
 
 from dra.config import Settings
+from dra.middleware.stack import build_researcher_middleware
 from dra.observability.logging import get_logger
 from dra.prompts import load_prompt
 from dra.providers.models import get_chat_model, invoke_structured
@@ -53,6 +53,7 @@ async def run_researcher_task(
     academic_provider: SearchProvider | None = None,
     researcher_model: BaseChatModel | None = None,
     compressor_model: BaseChatModel | None = None,
+    deadline_epoch: float | None = None,
     extra_middleware: list[Any] | None = None,
 ) -> tuple[list[Finding], dict[str, Source], BudgetState]:
     """Execute one isolated researcher on `task` and return compressed findings + sources."""
@@ -82,9 +83,12 @@ async def run_researcher_task(
         language=brief.language,
     )
 
-    mw_stack: list[Any] = [
-        ToolCallLimitMiddleware(run_limit=settings.max_tool_calls_per_researcher),
-    ]
+    comp_model = get_chat_model("economy", settings=settings, override_model=compressor_model)
+    mw_stack = build_researcher_middleware(
+        settings,
+        economy_model=comp_model,
+        deadline_epoch=deadline_epoch,
+    )
     if extra_middleware:
         mw_stack.extend(extra_middleware)
 
@@ -118,7 +122,6 @@ async def run_researcher_task(
     in_tok, out_tok = _sum_token_usage(messages)
 
     # Compress raw researcher notes into validated Finding objects referencing discovered sources
-    comp_model = get_chat_model("economy", settings=settings, override_model=compressor_model)
     if source_sink and raw_notes:
         sources_list = "\n".join(
             f"- {sid}: {src.title or src.url} ({src.url})" for sid, src in source_sink.items()
