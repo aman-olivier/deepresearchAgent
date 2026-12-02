@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import random
+from pathlib import Path
 
 from langgraph.store.memory import InMemoryStore
 
@@ -47,16 +48,33 @@ def test_online_sampling_and_ab_ranking() -> None:
     assert ranked[-1]["name"] == "cheap_below_bar"
 
 
-async def test_cached_search_provider_and_long_term_memory() -> None:
-    """Verify search TTL cache avoids duplicate calls and BaseStore persists preferences."""
+async def test_cached_search_provider_and_long_term_memory(tmp_path: Path) -> None:
+    """Verify search TTL cache (memory + disk) avoids duplicate calls and persists."""
     inner = MockSearchProvider(
         canned=[SearchResult(source_id="S-1", url="https://a.org", title="A", snippet="x")]
     )
-    cached = CachedSearchProvider(inner, ttl_seconds=60.0)
+    db_file = tmp_path / "search_cache.sqlite"
+    cached = CachedSearchProvider(inner, ttl_seconds=60.0, cache_path=db_file)
     r1 = await cached.search("duckdb", max_results=5)
     r2 = await cached.search("DuckDB", max_results=5)
     assert len(r1) == len(r2) == 1
     assert cached.misses == 1 and cached.hits == 1
+    cached.close()
+
+    # Second instance reading the same SQLite cache file must hit disk without calling inner
+    class _ExplodingProvider(MockSearchProvider):
+        async def search(
+            self, query: str, *, max_results: int = 5, recency: str | None = None
+        ) -> list[SearchResult]:
+            raise AssertionError("Should be served from disk cache")
+
+    cached_restarted = CachedSearchProvider(
+        _ExplodingProvider(), ttl_seconds=60.0, cache_path=db_file
+    )
+    r3 = await cached_restarted.search("duckdb", max_results=5)
+    assert len(r3) == 1 and r3[0].source_id == "S-1"
+    assert cached_restarted.hits == 1 and cached_restarted.misses == 0
+    cached_restarted.close()
 
     store = InMemoryStore()
     prefs = UserPreferences(preferred_language="fr", trusted_domains=["arxiv.org"])

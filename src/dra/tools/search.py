@@ -10,6 +10,8 @@ from dra.config import Settings
 from dra.providers.cache import CachedSearchProvider
 from dra.providers.search import (
     ArxivSearchProvider,
+    BudgetedSearchProvider,
+    DuckDuckGoSearchProvider,
     FallbackSearchProvider,
     SearchProvider,
     SearchResult,
@@ -20,19 +22,65 @@ from dra.security.sanitize import wrap_untrusted_content
 from dra.state import Source
 
 
-def build_search_provider(settings: Settings) -> SearchProvider:
-    """Instantiate configured SearchProvider with optional academic fallback and TTL cache."""
+def _build_base_provider(settings: Settings) -> SearchProvider:
     if settings.search_provider == "arxiv":
-        provider: SearchProvider = ArxivSearchProvider()
-    else:
-        tavily_key = settings.tavily_api_key.get_secret_value() if settings.tavily_api_key else None
+        return ArxivSearchProvider()
+    if settings.search_provider == "duckduckgo":
+        secondary = ArxivSearchProvider() if settings.search_fallback != "none" else None
+        return FallbackSearchProvider(DuckDuckGoSearchProvider(), secondary)
+
+    tavily_key = (
+        settings.tavily_api_key.get_secret_value().strip() if settings.tavily_api_key else ""
+    )
+    ddg = DuckDuckGoSearchProvider() if settings.search_fallback == "duckduckgo" else None
+    arxiv = ArxivSearchProvider() if settings.search_fallback in ("duckduckgo", "arxiv") else None
+    if tavily_key:
         primary = TavilySearchProvider(api_key=tavily_key)
-        secondary = ArxivSearchProvider() if settings.search_fallback == "arxiv" else None
-        provider = FallbackSearchProvider(primary=primary, secondary=secondary)
+        return FallbackSearchProvider(primary, ddg, arxiv)
+    # Without a Tavily key, fall back seamlessly to free DuckDuckGo + arXiv
+    return FallbackSearchProvider(ddg or ArxivSearchProvider(), arxiv if ddg else None)
+
+
+def build_search_provider(
+    settings: Settings,
+    *,
+    max_searches: int | None = None,
+) -> SearchProvider:
+    """Instantiate SearchProvider with free fallback, per-run quota cap, and 24h TTL cache."""
+    base = _build_base_provider(settings)
+    cap = settings.max_web_searches_per_run if max_searches is None else max_searches
+    budgeted = BudgetedSearchProvider(base, max_calls=cap)
 
     if settings.enable_search_cache:
-        return CachedSearchProvider(provider)
-    return provider
+        cache_path = settings.search_cache_path.strip() or None
+        return CachedSearchProvider(
+            budgeted,
+            ttl_seconds=settings.search_cache_ttl_seconds,
+            cache_path=cache_path,
+        )
+    return budgeted
+
+
+def _unwrap_budget_provider(provider: SearchProvider) -> BudgetedSearchProvider | None:
+    if isinstance(provider, BudgetedSearchProvider):
+        return provider
+    inner = getattr(provider, "inner", None)
+    if isinstance(inner, BudgetedSearchProvider):
+        return inner
+    return None
+
+
+def get_search_calls_used(provider: SearchProvider) -> int:
+    """Return non-cached search calls consumed by `provider` (if budgeted)."""
+    budgeted = _unwrap_budget_provider(provider)
+    return budgeted.calls_used if budgeted is not None else 0
+
+
+def close_search_provider(provider: SearchProvider) -> None:
+    """Close persistent cache connections held by `provider`, if any."""
+    close_fn = getattr(provider, "close", None)
+    if callable(close_fn):
+        close_fn()
 
 
 def format_search_results(results: list[SearchResult]) -> str:
@@ -70,6 +118,12 @@ def make_web_search_tool(
         """Search the web and return normalized results tagged by deterministic source_id."""
         bounded_max = max(1, min(10, max_results))
         results = await provider.search(query, max_results=bounded_max, recency=recency)
+        budgeted = _unwrap_budget_provider(provider)
+        if not results and budgeted is not None and budgeted.limit_reached:
+            return (
+                "Web search quota for this run is reached. "
+                "Do not call web_search again; synthesize from already collected sources."
+            )
         if source_sink is not None:
             for item in results:
                 src = search_result_to_source(item)

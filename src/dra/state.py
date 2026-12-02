@@ -167,6 +167,7 @@ class BudgetState(BaseModel):
     output_tokens: int = 0
     estimated_cost_usd: float = 0.0
     tool_calls: int = 0
+    web_searches_used: int = 0
     llm_calls: int = 0
     started_at_epoch: float = Field(default_factory=time.time)
     deadline_epoch: float = 0.0
@@ -202,6 +203,7 @@ def merge_budget(
         output_tokens=max(existing.output_tokens, incoming.output_tokens),
         estimated_cost_usd=max(existing.estimated_cost_usd, incoming.estimated_cost_usd),
         tool_calls=max(existing.tool_calls, incoming.tool_calls),
+        web_searches_used=max(existing.web_searches_used, incoming.web_searches_used),
         llm_calls=max(existing.llm_calls, incoming.llm_calls),
         started_at_epoch=min(existing.started_at_epoch, incoming.started_at_epoch),
         deadline_epoch=max(existing.deadline_epoch, incoming.deadline_epoch),

@@ -1,21 +1,90 @@
-"""TTL search cache wrapper to cut duplicate API and LLM costs (T8.3)."""
+"""Persistent & in-memory TTL search cache wrapper to cut API costs (T8.3)."""
 
 from __future__ import annotations
 
+import asyncio
+import json
+import sqlite3
+import threading
 import time
+from pathlib import Path
 
 from dra.providers.search import SearchProvider, SearchResult
 
 
 class CachedSearchProvider(SearchProvider):
-    """In-memory TTL cache wrapping any `SearchProvider`."""
+    """TTL cache (memory + optional persistent SQLite) wrapping any `SearchProvider`."""
 
-    def __init__(self, inner: SearchProvider, *, ttl_seconds: float = 900.0) -> None:
+    def __init__(
+        self,
+        inner: SearchProvider,
+        *,
+        ttl_seconds: float = 86400.0,
+        cache_path: Path | str | None = None,
+    ) -> None:
         self.inner = inner
         self.ttl_seconds = ttl_seconds
+        self.cache_path = Path(cache_path) if cache_path else None
         self._cache: dict[tuple[str, int, str | None], tuple[float, list[SearchResult]]] = {}
+        self._db_lock = threading.Lock()
+        self._inflight: dict[tuple[str, int, str | None], asyncio.Lock] = {}
+        self._conn: sqlite3.Connection | None = None
         self.hits = 0
         self.misses = 0
+
+        if self.cache_path is not None:
+            self.cache_path.parent.mkdir(parents=True, exist_ok=True)
+            self._conn = sqlite3.connect(str(self.cache_path), check_same_thread=False)
+            self._conn.execute(
+                """
+                CREATE TABLE IF NOT EXISTS search_cache (
+                    cache_key TEXT PRIMARY KEY,
+                    created_at REAL NOT NULL,
+                    payload_json TEXT NOT NULL
+                )
+                """
+            )
+            self._conn.commit()
+
+    @staticmethod
+    def _key_to_str(key: tuple[str, int, str | None]) -> str:
+        return json.dumps(list(key), ensure_ascii=True)
+
+    def _read_disk(self, key: tuple[str, int, str | None]) -> list[SearchResult] | None:
+        if self._conn is None:
+            return None
+        key_str = self._key_to_str(key)
+        now = time.time()
+        with self._db_lock:
+            row = self._conn.execute(
+                "SELECT created_at, payload_json FROM search_cache WHERE cache_key = ?",
+                (key_str,),
+            ).fetchone()
+            if row is None:
+                return None
+            created_at, payload_json = float(row[0]), str(row[1])
+            if (now - created_at) >= self.ttl_seconds:
+                self._conn.execute("DELETE FROM search_cache WHERE cache_key = ?", (key_str,))
+                self._conn.commit()
+                return None
+        raw_list = json.loads(payload_json)
+        return [SearchResult.model_validate(item) for item in raw_list]
+
+    def _write_disk(self, key: tuple[str, int, str | None], results: list[SearchResult]) -> None:
+        if self._conn is None or not results:
+            return
+        key_str = self._key_to_str(key)
+        payload = json.dumps([r.model_dump() for r in results], ensure_ascii=True)
+        now = time.time()
+        with self._db_lock:
+            self._conn.execute(
+                """
+                INSERT OR REPLACE INTO search_cache (cache_key, created_at, payload_json)
+                VALUES (?, ?, ?)
+                """,
+                (key_str, now, payload),
+            )
+            self._conn.commit()
 
     async def search(
         self,
@@ -25,13 +94,30 @@ class CachedSearchProvider(SearchProvider):
         recency: str | None = None,
     ) -> list[SearchResult]:
         key = (query.strip().lower(), max_results, recency)
-        now = time.monotonic()
-        cached = self._cache.get(key)
-        if cached is not None and (now - cached[0]) < self.ttl_seconds:
-            self.hits += 1
-            return list(cached[1])
+        key_lock = self._inflight.setdefault(key, asyncio.Lock())
+        async with key_lock:
+            now_mono = time.monotonic()
+            cached = self._cache.get(key)
+            if cached is not None and (now_mono - cached[0]) < self.ttl_seconds:
+                self.hits += 1
+                return list(cached[1])
 
-        self.misses += 1
-        results = await self.inner.search(query, max_results=max_results, recency=recency)
-        self._cache[key] = (now, list(results))
-        return results
+            disk_cached = self._read_disk(key)
+            if disk_cached is not None:
+                self._cache[key] = (now_mono, list(disk_cached))
+                self.hits += 1
+                return list(disk_cached)
+
+            self.misses += 1
+            results = await self.inner.search(query, max_results=max_results, recency=recency)
+            if results:
+                self._cache[key] = (now_mono, list(results))
+                self._write_disk(key, results)
+            return list(results)
+
+    def close(self) -> None:
+        """Close the underlying SQLite connection if opened."""
+        if self._conn is not None:
+            with self._db_lock:
+                self._conn.close()
+                self._conn = None

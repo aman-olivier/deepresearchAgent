@@ -54,6 +54,7 @@ def _serialize_budget(budget: Any) -> dict[str, Any] | None:
         "output_tokens": int(getattr(budget, "output_tokens", 0)),
         "estimated_cost_usd": round(float(getattr(budget, "estimated_cost_usd", 0.0)), 6),
         "tool_calls": int(getattr(budget, "tool_calls", 0)),
+        "web_searches_used": int(getattr(budget, "web_searches_used", 0)),
         "llm_calls": int(getattr(budget, "llm_calls", 0)),
     }
 
@@ -256,29 +257,35 @@ def create_app(
         allow_clar = request.query_params.get("allow_clarification")
         if allow_clar is not None:
             configurable["allow_clarification"] = allow_clar.lower() == "true"
-        depth = request.query_params.get("depth", "").lower()
+        depth = request.query_params.get("depth", "fast").lower()
         depth_presets: dict[str, dict[str, int]] = {
             "fast": {
                 "max_parallel_researchers": 2,
                 "max_supervisor_iterations": 1,
                 "max_gap_loops": 0,
                 "max_tool_calls_per_researcher": 4,
+                "max_web_searches_per_run": 5,
             },
             "balanced": {
                 "max_parallel_researchers": 3,
                 "max_supervisor_iterations": 2,
                 "max_gap_loops": 1,
-                "max_tool_calls_per_researcher": 6,
+                "max_tool_calls_per_researcher": 5,
+                "max_web_searches_per_run": 10,
             },
             "deep": {
                 "max_parallel_researchers": 4,
                 "max_supervisor_iterations": 3,
                 "max_gap_loops": 2,
-                "max_tool_calls_per_researcher": 8,
+                "max_tool_calls_per_researcher": 6,
+                "max_web_searches_per_run": 18,
             },
         }
         if depth in depth_presets:
             configurable.update(depth_presets[depth])
+        search_provider_param = request.query_params.get("search_provider", "").lower()
+        if search_provider_param in ("tavily", "duckduckgo", "arxiv"):
+            configurable["search_provider"] = search_provider_param
 
         run_id = str(uuid.uuid4())
         cfg = build_trace_config(

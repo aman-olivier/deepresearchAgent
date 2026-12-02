@@ -2,10 +2,11 @@
 
 from __future__ import annotations
 
+import asyncio
 import hashlib
 import xml.etree.ElementTree as ET
 from abc import ABC, abstractmethod
-from typing import Literal
+from typing import Any, Literal
 from urllib.parse import urlparse
 
 import httpx
@@ -201,12 +202,10 @@ class ArxivSearchProvider(SearchProvider):
         return results
 
 
-class FallbackSearchProvider(SearchProvider):
-    """Resilient SearchProvider that falls back to a secondary provider on failure."""
+class DuckDuckGoSearchProvider(SearchProvider):
+    """Free Web SearchProvider backed by DuckDuckGo (`ddgs`, 0 API credits)."""
 
-    def __init__(self, primary: SearchProvider, secondary: SearchProvider | None = None) -> None:
-        self.primary = primary
-        self.secondary = secondary
+    _RECENCY_MAP = {"day": "d", "week": "w", "month": "m", "year": "y"}
 
     async def search(
         self,
@@ -215,12 +214,101 @@ class FallbackSearchProvider(SearchProvider):
         max_results: int = 5,
         recency: str | None = None,
     ) -> list[SearchResult]:
-        try:
-            return await self.primary.search(query, max_results=max_results, recency=recency)
-        except Exception:
-            if self.secondary is None:
-                raise
-            return await self.secondary.search(query, max_results=max_results, recency=recency)
+        from ddgs import DDGS
+
+        timelimit = self._RECENCY_MAP.get(recency or "")
+
+        def _run() -> list[dict[str, Any]]:
+            kwargs: dict[str, Any] = {"max_results": max_results}
+            if timelimit:
+                kwargs["timelimit"] = timelimit
+            return list(DDGS().text(query, **kwargs))
+
+        raw_items = await asyncio.to_thread(_run)
+        results: list[SearchResult] = []
+        for idx, item in enumerate(raw_items[:max_results]):
+            url = str(item.get("href") or item.get("url") or "").strip()
+            if not url.startswith(("http://", "https://")):
+                continue
+            score = max(0.45, round(0.85 - idx * 0.05, 2))
+            results.append(
+                SearchResult(
+                    source_id=make_source_id(url),
+                    url=url,
+                    title=str(item.get("title", "")),
+                    snippet=str(item.get("body") or item.get("snippet") or "")[:1500],
+                    score=score,
+                )
+            )
+        return results
+
+
+class FallbackSearchProvider(SearchProvider):
+    """Resilient SearchProvider that falls back along a chain on failure."""
+
+    def __init__(
+        self,
+        primary: SearchProvider,
+        secondary: SearchProvider | None = None,
+        *extras: SearchProvider | None,
+    ) -> None:
+        self.primary = primary
+        self.secondary = secondary
+        self._chain = [p for p in (primary, secondary, *extras) if p is not None]
+
+    async def search(
+        self,
+        query: str,
+        *,
+        max_results: int = 5,
+        recency: str | None = None,
+    ) -> list[SearchResult]:
+        last_exc: Exception | None = None
+        for provider in self._chain:
+            try:
+                return await provider.search(query, max_results=max_results, recency=recency)
+            except Exception as exc:
+                last_exc = exc
+        if last_exc is not None:
+            raise last_exc
+        return []
+
+
+class BudgetedSearchProvider(SearchProvider):
+    """Enforces a hard per-run search call cap across parallel researchers."""
+
+    def __init__(
+        self,
+        inner: SearchProvider,
+        *,
+        max_calls: int = 8,
+        initial_calls: int = 0,
+    ) -> None:
+        self.inner = inner
+        self.max_calls = max(0, max_calls)
+        self._calls = max(0, initial_calls)
+        self._lock = asyncio.Lock()
+
+    @property
+    def calls_used(self) -> int:
+        return self._calls
+
+    @property
+    def limit_reached(self) -> bool:
+        return self._calls >= self.max_calls
+
+    async def search(
+        self,
+        query: str,
+        *,
+        max_results: int = 5,
+        recency: str | None = None,
+    ) -> list[SearchResult]:
+        async with self._lock:
+            if self._calls >= self.max_calls:
+                return []
+            self._calls += 1
+        return await self.inner.search(query, max_results=max_results, recency=recency)
 
 
 class MockSearchProvider(SearchProvider):

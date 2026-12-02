@@ -48,9 +48,11 @@ class Settings(BaseSettings):
     langsmith_tracing: bool = Field(default=True, validation_alias="LANGSMITH_TRACING")
 
     # Search & retrieval flags
-    search_provider: Literal["tavily", "arxiv", "mock"] = "tavily"
-    search_fallback: Literal["arxiv", "none"] = "arxiv"
+    search_provider: Literal["tavily", "duckduckgo", "arxiv", "mock"] = "tavily"
+    search_fallback: Literal["duckduckgo", "arxiv", "none"] = "duckduckgo"
     search_max_results: int = Field(default=5, ge=1, le=20)
+    search_cache_ttl_seconds: float = Field(default=86400.0, gt=0.0)
+    search_cache_path: str = ".dra_cache/search_cache.sqlite"
 
     # Run budgets & depth limits
     max_cost_usd: float = Field(default=3.0, gt=0.0)
@@ -60,6 +62,7 @@ class Settings(BaseSettings):
     max_supervisor_iterations: int = Field(default=2, ge=1, le=10)
     max_gap_loops: int = Field(default=1, ge=0, le=5)
     max_tool_calls_per_researcher: int = Field(default=6, ge=1, le=30)
+    max_web_searches_per_run: int = Field(default=8, ge=1, le=200)
     max_structured_output_retries: int = Field(default=3, ge=1, le=10)
 
     # Workflow & HITL flags

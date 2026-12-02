@@ -925,10 +925,15 @@
             <div class="composer-bar">
               <div class="controls-group">
                 <div class="segmented" role="group" aria-label="Profondeur">
-                  <button type="button" class="seg-btn" data-depth="fast" onclick="setDepth('fast')">⚡ Rapide</button>
-                  <button type="button" class="seg-btn active" data-depth="balanced" onclick="setDepth('balanced')">⚖️ Équilibré</button>
+                  <button type="button" class="seg-btn active" data-depth="fast" onclick="setDepth('fast')">⚡ Rapide</button>
+                  <button type="button" class="seg-btn" data-depth="balanced" onclick="setDepth('balanced')">⚖️ Équilibré</button>
                   <button type="button" class="seg-btn" data-depth="deep" onclick="setDepth('deep')">🔬 Approfondi</button>
                 </div>
+                <select id="search-engine" class="toggle-pill" style="cursor:pointer; outline:none;" title="Moteur de recherche web">
+                  <option value="tavily">Auto (Tavily → DDG)</option>
+                  <option value="duckduckgo">DuckDuckGo (0 crédit)</option>
+                  <option value="arxiv">arXiv (Académique)</option>
+                </select>
                 <label class="toggle-pill" title="Mettre en pause après la planification pour valider le plan">
                   <input type="checkbox" id="hitl" />
                   Valider le plan
@@ -1111,7 +1116,7 @@
     const HISTORY_KEY = "dra_ui_history_v1";
     const THEME_KEY = "dra_ui_theme_v1";
 
-    let selectedDepth = "balanced";
+    let selectedDepth = "fast";
     let currentThreadId = null;
     let currentRunId = null;
     let currentQuestion = "";
@@ -1322,11 +1327,13 @@
       if (!reuseThread) resetStepper();
       startTimer();
 
+      const searchEngine = document.getElementById("search-engine").value;
       const params = new URLSearchParams({
         question: q,
         require_plan_approval: String(hitl),
         allow_clarification: String(allowClarify),
         depth: selectedDepth,
+        search_provider: searchEngine,
       });
       const url = `/api/runs/${currentThreadId}/stream?${params.toString()}`;
       const es = new EventSource(url);

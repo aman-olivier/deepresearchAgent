@@ -19,6 +19,8 @@ htmlcov/
 
 # Artifacts & scratch
 baselines/open_deep_research/
+.dra_cache/
+.langgraph_api/
 *.log
 *.tmp
 .DS_Store

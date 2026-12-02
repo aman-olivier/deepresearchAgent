@@ -67,6 +67,7 @@ async def test_api_ui_sse_hitl_export_and_feedback(tmp_path: Path) -> None:
                 "require_plan_approval": "true",
                 "allow_clarification": "false",
                 "depth": "fast",
+                "search_provider": "duckduckgo",
             },
         )
         assert sse.status_code == 200

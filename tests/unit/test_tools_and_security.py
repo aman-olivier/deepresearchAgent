@@ -3,9 +3,12 @@
 from __future__ import annotations
 
 import httpx
+import pytest
 
 from dra.config import Settings
 from dra.providers.search import (
+    BudgetedSearchProvider,
+    DuckDuckGoSearchProvider,
     FallbackSearchProvider,
     MockSearchProvider,
     SearchProvider,
@@ -17,7 +20,7 @@ from dra.security.sanitize import html_to_clean_text, wrap_untrusted_content
 from dra.security.ssrf import UnsafeURLError, validate_public_url
 from dra.state import Source
 from dra.tools.fetch import fetch_page_content
-from dra.tools.search import make_web_search_tool
+from dra.tools.search import build_search_provider, close_search_provider, make_web_search_tool
 from dra.tools.think import think_tool
 
 
@@ -149,3 +152,51 @@ def test_think_tool_records_reflection() -> None:
     """Verify `think_tool` returns confirmation string."""
     res = think_tool.invoke({"reflection": "Need primary arXiv source."})
     assert "Need primary arXiv source." in res
+
+
+async def test_budgeted_search_provider_and_duckduckgo_fallback(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Verify per-run search cap and automatic fallback to DuckDuckGo when primary fails."""
+    canned = [
+        SearchResult(
+            source_id="S-ddg",
+            url="https://duckdb.org",
+            title="DuckDB",
+            snippet="Analytical DB",
+            score=0.85,
+        )
+    ]
+    inner = FallbackSearchProvider(_FailingSearchProvider(), MockSearchProvider(canned))
+    budgeted = BudgetedSearchProvider(inner, max_calls=2)
+    tool = make_web_search_tool(budgeted, source_sink={})
+
+    out1 = await tool.ainvoke({"query": "q1"})
+    out2 = await tool.ainvoke({"query": "q2"})
+    out3 = await tool.ainvoke({"query": "q3"})
+
+    assert "DuckDB" in out1 and "DuckDB" in out2
+    assert budgeted.calls_used == 2
+    assert budgeted.limit_reached is True
+    assert "quota for this run is reached" in out3.lower()
+
+    class _FakeDDGS:
+        def text(self, query: str, **_kwargs: object) -> list[dict[str, str]]:
+            return [{"href": "https://pola.rs", "title": f"Polars {query}", "body": "Fast DF"}]
+
+    import ddgs
+
+    monkeypatch.setattr(ddgs, "DDGS", _FakeDDGS)
+    ddg = DuckDuckGoSearchProvider()
+    ddg_res = await ddg.search("polars", max_results=3, recency="week")
+    assert len(ddg_res) == 1 and ddg_res[0].url == "https://pola.rs"
+
+    cfg = Settings(
+        search_provider="duckduckgo",
+        enable_search_cache=False,
+        max_web_searches_per_run=4,
+    )
+    built = build_search_provider(cfg)
+    assert isinstance(built, BudgetedSearchProvider)
+    assert built.max_calls == 4
+    close_search_provider(built)

@@ -28,6 +28,7 @@ from dra.state import (
     ResearchTask,
     Source,
 )
+from dra.tools.search import build_search_provider, close_search_provider, get_search_calls_used
 
 # Conservative DeepSeek rate (USD per 1M tokens)
 INPUT_USD_PER_M = 0.27
@@ -38,10 +39,13 @@ def _compute_budget_update(
     current: BudgetState,
     deltas: list[BudgetState],
     settings: Settings,
+    *,
+    web_searches_delta: int = 0,
 ) -> BudgetState:
     in_tok = current.input_tokens + sum(d.input_tokens for d in deltas)
     out_tok = current.output_tokens + sum(d.output_tokens for d in deltas)
     tool_calls = current.tool_calls + sum(d.tool_calls for d in deltas)
+    web_searches_used = current.web_searches_used + max(0, web_searches_delta)
     llm_calls = current.llm_calls + sum(d.llm_calls for d in deltas)
     cost = round(
         (in_tok / 1_000_000) * INPUT_USD_PER_M + (out_tok / 1_000_000) * OUTPUT_USD_PER_M, 6
@@ -65,6 +69,7 @@ def _compute_budget_update(
         output_tokens=out_tok,
         estimated_cost_usd=cost,
         tool_calls=tool_calls,
+        web_searches_used=web_searches_used,
         llm_calls=llm_calls,
         started_at_epoch=current.started_at_epoch,
         deadline_epoch=deadline,
@@ -103,6 +108,14 @@ async def research_wave_node(
     sem = asyncio.Semaphore(settings.max_parallel_researchers)
     deadline = budget.deadline_epoch or (budget.started_at_epoch + settings.max_duration_seconds)
 
+    remaining_searches = max(0, settings.max_web_searches_per_run - budget.web_searches_used)
+    owned_provider = (
+        build_search_provider(settings, max_searches=remaining_searches)
+        if search_provider is None
+        else None
+    )
+    active_provider = search_provider or owned_provider
+
     async def _bounded_run(
         task: ResearchTask,
     ) -> tuple[list[Finding], dict[str, Source], BudgetState]:
@@ -112,13 +125,18 @@ async def research_wave_node(
                 brief,
                 settings=settings,
                 config=config,
-                search_provider=search_provider,
+                search_provider=active_provider,
                 researcher_model=researcher_model,
                 compressor_model=compressor_model,
                 deadline_epoch=deadline,
             )
 
-    wave_results = await asyncio.gather(*(_bounded_run(t) for t in tasks))
+    try:
+        wave_results = await asyncio.gather(*(_bounded_run(t) for t in tasks))
+        searches_delta = get_search_calls_used(owned_provider) if owned_provider else 0
+    finally:
+        if owned_provider is not None:
+            close_search_provider(owned_provider)
 
     all_findings: list[Finding] = []
     merged_sources: dict[str, Source] = {}
@@ -131,7 +149,9 @@ async def research_wave_node(
                 merged_sources[sid] = src
         deltas.append(b_delta)
 
-    updated_budget = _compute_budget_update(budget, deltas, settings)
+    updated_budget = _compute_budget_update(
+        budget, deltas, settings, web_searches_delta=searches_delta
+    )
     if updated_budget.budget_alert_triggered and not budget.budget_alert_triggered:
         logger.warning(
             "budget_alert_threshold_reached",
