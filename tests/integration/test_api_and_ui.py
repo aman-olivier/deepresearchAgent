@@ -63,6 +63,7 @@ async def test_api_ui_sse_hitl_export_and_feedback(tmp_path: Path) -> None:
         assert 'data-theme="light"' in ui_resp.text
         assert "sheet-prose" in ui_resp.text
         assert "edit-pen-btn" in ui_resp.text
+        assert "openInlineEdit" in ui_resp.text
         assert "color-scheme: dark;" in ui_resp.text
 
         beta_resp = await client.get("/beta")
