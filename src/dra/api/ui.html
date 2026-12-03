@@ -14,9 +14,11 @@
       --ink: #111827;
       --ink-secondary: #526071;
       --ink-dim: #64748B;
-      --accent: #1D4ED8;
-      --accent-hover: #1E40AF;
-      --accent-tint: rgba(29, 78, 216, 0.08);
+      --accent: #0F766E;
+      --accent-hover: #115E59;
+      --accent-tint: rgba(15, 118, 110, 0.09);
+      --btn-bg: #0F766E;
+      --btn-hover: #115E59;
       --rule: #E2E8F0;
       --rule-strong: #CBD5E1;
       --ok: #15803D;
@@ -39,9 +41,11 @@
       --ink: #E5E9F0;
       --ink-secondary: #9AA5B4;
       --ink-dim: #7C8798;
-      --accent: #60A5FA;
-      --accent-hover: #93C5FD;
-      --accent-tint: rgba(96, 165, 250, 0.14);
+      --accent: #2DD4BF;
+      --accent-hover: #5EEAD4;
+      --accent-tint: rgba(45, 212, 191, 0.14);
+      --btn-bg: #0F766E;
+      --btn-hover: #0D9488;
       --rule: #263040;
       --rule-strong: #37455C;
       --ok: #34D399;
@@ -378,12 +382,12 @@
     .primary-btn {
       padding: 0.48rem 1.05rem;
       border-radius: 6px;
-      background: var(--accent);
+      background: var(--btn-bg);
       color: #FFFFFF;
       font-size: 0.86rem;
       font-weight: 600;
     }
-    .primary-btn:hover:not(:disabled) { background: var(--accent-hover); }
+    .primary-btn:hover:not(:disabled) { background: var(--btn-hover); }
     .primary-btn:disabled { opacity: 0.55; cursor: not-allowed; }
 
     .prompts-table {
