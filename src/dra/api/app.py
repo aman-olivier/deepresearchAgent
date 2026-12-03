@@ -3,6 +3,9 @@
 from __future__ import annotations
 
 import json
+import re
+import secrets
+import time
 import uuid
 from collections.abc import AsyncIterator
 from pathlib import Path
@@ -12,9 +15,12 @@ from langchain_core.messages import HumanMessage
 from langgraph.checkpoint.memory import MemorySaver
 from langgraph.types import Command
 from starlette.applications import Starlette
+from starlette.middleware import Middleware
+from starlette.middleware.base import BaseHTTPMiddleware
 from starlette.requests import Request
 from starlette.responses import HTMLResponse, JSONResponse, Response, StreamingResponse
 from starlette.routing import Route
+from starlette.types import ASGIApp
 
 from dra.api.export import export_markdown_to_pdf_bytes
 from dra.config import Settings, get_settings
@@ -24,6 +30,27 @@ from dra.observability.tracing import build_trace_config
 from dra.security.auth import AuthError, SlidingWindowRateLimiter, verify_credentials
 
 UI_PATH = Path(__file__).resolve().parent / "ui.html"
+_SESSION_COOKIE = "dra_session"
+_THREAD_ID_RE = re.compile(r"^[A-Za-z0-9_-]{1,80}$")
+
+
+class _SecurityHeadersMiddleware(BaseHTTPMiddleware):
+    """Attach baseline HTTP security headers to all responses."""
+
+    def __init__(self, app: ASGIApp) -> None:
+        super().__init__(app)
+
+    async def dispatch(self, request: Request, call_next: Any) -> Response:
+        response: Response = await call_next(request)
+        response.headers.setdefault("X-Content-Type-Options", "nosniff")
+        response.headers.setdefault("X-Frame-Options", "DENY")
+        response.headers.setdefault("Referrer-Policy", "strict-origin-when-cross-origin")
+        response.headers.setdefault(
+            "Permissions-Policy", "camera=(), microphone=(), geolocation=()"
+        )
+        if request.url.path.startswith("/api/"):
+            response.headers.setdefault("Cache-Control", "no-store")
+        return response
 
 
 def _serialize_sources(state: dict[str, Any]) -> list[dict[str, Any]]:
@@ -198,41 +225,169 @@ def create_app(
     """Create the ASGI Starlette application wrapping the DRA graph."""
     if settings_override is None:
         get_settings().export_to_environ()
+    initial_cfg = settings_override or get_settings()
     checkpointer = MemorySaver()
     dra_graph = graph_instance or build_graph(checkpointer=checkpointer)
     artifacts: dict[str, dict[str, Any]] = {}
-    limiter = SlidingWindowRateLimiter(max_requests=30, window_seconds=60)
+    thread_owners: dict[str, str] = {}
+    sessions: dict[str, dict[str, Any]] = {}
+    limiter = SlidingWindowRateLimiter(
+        max_requests=initial_cfg.rate_limit_requests,
+        window_seconds=initial_cfg.rate_limit_window_seconds,
+    )
 
-    def _authorize(request: Request) -> JSONResponse | None:
+    def _resolve_identity(request: Request) -> dict[str, Any]:
         cfg = settings_override or get_settings()
+        auth_header = request.headers.get("authorization")
+        x_api_key = request.headers.get("x-api-key")
+        if auth_header or x_api_key or not cfg.api_auth_enabled:
+            return verify_credentials(auth_header, settings=cfg, x_api_key=x_api_key)
+
+        sid = request.cookies.get(_SESSION_COOKIE)
+        if sid and sid in sessions:
+            sess = sessions[sid]
+            if float(sess.get("expires_at", 0.0)) > time.time():
+                return {
+                    "identity": sess["identity"],
+                    "permissions": list(sess.get("permissions", [])),
+                }
+            sessions.pop(sid, None)
+        raise AuthError("Missing or invalid API credentials")
+
+    def _authorize(request: Request) -> tuple[dict[str, Any] | None, JSONResponse | None]:
         try:
-            ident = verify_credentials(
-                request.headers.get("authorization"),
-                settings=cfg,
-                x_api_key=request.headers.get("x-api-key"),
-            )
+            ident = _resolve_identity(request)
         except AuthError as exc:
-            return JSONResponse({"error": str(exc)}, status_code=401)
+            return None, JSONResponse({"error": str(exc)}, status_code=401)
         if not limiter.check(str(ident["identity"])):
-            return JSONResponse({"error": "Rate limit exceeded"}, status_code=429)
+            return None, JSONResponse({"error": "Rate limit exceeded"}, status_code=429)
+        return ident, None
+
+    def _validate_thread_id(thread_id: str) -> JSONResponse | None:
+        if not _THREAD_ID_RE.fullmatch(thread_id):
+            return JSONResponse({"error": "Invalid thread_id format"}, status_code=400)
+        return None
+
+    def _check_thread_access(
+        thread_id: str,
+        identity: str,
+        *,
+        claim_if_new: bool = False,
+    ) -> JSONResponse | None:
+        owner = thread_owners.get(thread_id)
+        if owner is not None:
+            if owner != identity:
+                return JSONResponse(
+                    {"error": "Forbidden: thread belongs to another identity"},
+                    status_code=403,
+                )
+            return None
+        if claim_if_new:
+            thread_owners[thread_id] = identity
+        return None
+
+    def _validate_question(question: str, cfg: Settings) -> JSONResponse | None:
+        if not question:
+            return JSONResponse({"error": "Missing 'question'"}, status_code=400)
+        if len(question) > cfg.max_question_chars:
+            return JSONResponse(
+                {"error": f"Question exceeds maximum length ({cfg.max_question_chars} chars)"},
+                status_code=400,
+            )
         return None
 
     async def health(_request: Request) -> JSONResponse:
         cfg = settings_override or get_settings()
         return JSONResponse({"ok": True, "version": cfg.app_version})
 
+    async def auth_me(request: Request) -> JSONResponse:
+        cfg = settings_override or get_settings()
+        if not cfg.api_auth_enabled:
+            return JSONResponse(
+                {"auth_enabled": False, "authenticated": True, "identity": "anonymous-dev"}
+            )
+        try:
+            ident = _resolve_identity(request)
+            return JSONResponse(
+                {
+                    "auth_enabled": True,
+                    "authenticated": True,
+                    "identity": str(ident["identity"]),
+                }
+            )
+        except AuthError:
+            return JSONResponse({"auth_enabled": True, "authenticated": False, "identity": None})
+
+    async def auth_login(request: Request) -> JSONResponse:
+        cfg = settings_override or get_settings()
+        try:
+            body = await request.json()
+        except Exception:
+            return JSONResponse({"error": "Invalid JSON body"}, status_code=400)
+        token = str(body.get("token", "")).strip()
+        if not token:
+            return JSONResponse({"error": "Missing access token or API key"}, status_code=400)
+        client_host = request.client.host if request.client else "unknown"
+        if not limiter.check(f"login:{client_host}"):
+            return JSONResponse({"error": "Too many login attempts"}, status_code=429)
+
+        if token.startswith("ApiKey "):
+            auth_hdr = token
+            x_key: str | None = None
+        else:
+            auth_hdr = token if token.startswith("Bearer ") else f"Bearer {token}"
+            x_key = token
+        try:
+            ident = verify_credentials(auth_hdr, settings=cfg, x_api_key=x_key)
+        except AuthError:
+            return JSONResponse({"error": "Invalid API key or token"}, status_code=401)
+
+        sid = secrets.token_urlsafe(32)
+        sessions[sid] = {
+            "identity": str(ident["identity"]),
+            "permissions": list(ident.get("permissions", [])),
+            "expires_at": time.time() + 12 * 3600,
+        }
+        resp = JSONResponse({"authenticated": True, "identity": str(ident["identity"])})
+        resp.set_cookie(
+            key=_SESSION_COOKIE,
+            value=sid,
+            max_age=12 * 3600,
+            httponly=True,
+            samesite="lax",
+            secure=(cfg.env != "dev"),
+            path="/",
+        )
+        return resp
+
+    async def auth_logout(request: Request) -> JSONResponse:
+        sid = request.cookies.get(_SESSION_COOKIE)
+        if sid:
+            sessions.pop(sid, None)
+        resp = JSONResponse({"authenticated": False})
+        resp.delete_cookie(_SESSION_COOKIE, path="/")
+        return resp
+
     async def ui(_request: Request) -> HTMLResponse:
         return HTMLResponse(UI_PATH.read_text(encoding="utf-8"))
 
     async def create_run(request: Request) -> JSONResponse:
-        err = _authorize(request)
-        if err is not None:
-            return err
+        ident, err = _authorize(request)
+        if err is not None or ident is None:
+            return err or JSONResponse({"error": "Unauthorized"}, status_code=401)
+        cfg_settings = settings_override or get_settings()
         body = await request.json()
         question = str(body.get("question", "")).strip()
-        if not question:
-            return JSONResponse({"error": "Missing 'question'"}, status_code=400)
+        q_err = _validate_question(question, cfg_settings)
+        if q_err is not None:
+            return q_err
         thread_id = str(body.get("thread_id") or uuid.uuid4())
+        t_err = _validate_thread_id(thread_id)
+        if t_err is not None:
+            return t_err
+        own_err = _check_thread_access(thread_id, str(ident["identity"]), claim_if_new=True)
+        if own_err is not None:
+            return own_err
         run_id = str(uuid.uuid4())
         cfg = build_trace_config(
             run_id=run_id,
@@ -245,13 +400,21 @@ def create_app(
         return JSONResponse(payload)
 
     async def stream_run(request: Request) -> Response:
-        err = _authorize(request)
-        if err is not None:
-            return err
+        ident, err = _authorize(request)
+        if err is not None or ident is None:
+            return err or JSONResponse({"error": "Unauthorized"}, status_code=401)
+        cfg_settings = settings_override or get_settings()
         thread_id = request.path_params["thread_id"]
+        t_err = _validate_thread_id(thread_id)
+        if t_err is not None:
+            return t_err
+        own_err = _check_thread_access(thread_id, str(ident["identity"]), claim_if_new=True)
+        if own_err is not None:
+            return own_err
         question = request.query_params.get("question", "").strip()
-        if not question:
-            return JSONResponse({"error": "Missing 'question' query param"}, status_code=400)
+        q_err = _validate_question(question, cfg_settings)
+        if q_err is not None:
+            return q_err
         require_plan = request.query_params.get("require_plan_approval", "false").lower() == "true"
         configurable: dict[str, Any] = {"require_plan_approval": require_plan}
         allow_clar = request.query_params.get("allow_clarification")
@@ -321,10 +484,16 @@ def create_app(
         return StreamingResponse(_events(), media_type="text/event-stream")
 
     async def resume_run(request: Request) -> JSONResponse:
-        err = _authorize(request)
-        if err is not None:
-            return err
+        ident, err = _authorize(request)
+        if err is not None or ident is None:
+            return err or JSONResponse({"error": "Unauthorized"}, status_code=401)
         thread_id = request.path_params["thread_id"]
+        t_err = _validate_thread_id(thread_id)
+        if t_err is not None:
+            return t_err
+        own_err = _check_thread_access(thread_id, str(ident["identity"]), claim_if_new=False)
+        if own_err is not None:
+            return own_err
         body = await request.json()
         run_id = str(uuid.uuid4())
         cfg = build_trace_config(run_id=run_id, thread_id=thread_id)
@@ -334,10 +503,16 @@ def create_app(
         return JSONResponse(payload)
 
     async def export_run(request: Request) -> Response:
-        err = _authorize(request)
-        if err is not None:
-            return err
+        ident, err = _authorize(request)
+        if err is not None or ident is None:
+            return err or JSONResponse({"error": "Unauthorized"}, status_code=401)
         thread_id = request.path_params["thread_id"]
+        t_err = _validate_thread_id(thread_id)
+        if t_err is not None:
+            return t_err
+        own_err = _check_thread_access(thread_id, str(ident["identity"]), claim_if_new=False)
+        if own_err is not None:
+            return own_err
         fmt = request.query_params.get("format", "md").lower()
         payload = artifacts.get(thread_id)
         if not payload or not payload.get("report_markdown"):
@@ -357,25 +532,31 @@ def create_app(
         )
 
     async def feedback(request: Request) -> JSONResponse:
-        err = _authorize(request)
-        if err is not None:
-            return err
+        ident, err = _authorize(request)
+        if err is not None or ident is None:
+            return err or JSONResponse({"error": "Unauthorized"}, status_code=401)
         body = await request.json()
         rec = submit_user_feedback(
             run_id=str(body.get("run_id", "")),
             score=int(body.get("score", 0)),
-            comment=str(body.get("comment", "")),
-            question=str(body.get("question", "")),
+            comment=str(body.get("comment", ""))[:1000],
+            question=str(body.get("question", ""))[:2000],
         )
         return JSONResponse(rec)
 
     routes = [
         Route("/health", health, methods=["GET"]),
         Route("/", ui, methods=["GET"]),
+        Route("/api/auth/me", auth_me, methods=["GET"]),
+        Route("/api/auth/login", auth_login, methods=["POST"]),
+        Route("/api/auth/logout", auth_logout, methods=["POST"]),
         Route("/api/runs", create_run, methods=["POST"]),
         Route("/api/runs/{thread_id}/stream", stream_run, methods=["GET"]),
         Route("/api/runs/{thread_id}/resume", resume_run, methods=["POST"]),
         Route("/api/runs/{thread_id}/export", export_run, methods=["GET"]),
         Route("/api/feedback", feedback, methods=["POST"]),
     ]
-    return Starlette(routes=routes)
+    return Starlette(
+        routes=routes,
+        middleware=[Middleware(_SecurityHeadersMiddleware)],
+    )

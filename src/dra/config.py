@@ -96,6 +96,7 @@ class Settings(BaseSettings):
     jwt_secret: SecretStr | None = None
     rate_limit_requests: int = Field(default=30, ge=1)
     rate_limit_window_seconds: int = Field(default=60, ge=1)
+    max_question_chars: int = Field(default=2000, ge=50, le=20_000)
     retention_days: int = Field(default=30, ge=1)
 
     # Optional self-host persistence

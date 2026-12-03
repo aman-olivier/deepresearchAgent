@@ -846,9 +846,42 @@
       .stepper { grid-template-columns: repeat(4, minmax(0, 1fr)); }
       .starters-grid { grid-template-columns: 1fr; }
     }
+
+    .auth-overlay {
+      position: fixed;
+      inset: 0;
+      background: rgba(9, 13, 22, 0.78);
+      backdrop-filter: blur(8px);
+      display: grid;
+      place-items: center;
+      z-index: 60;
+      padding: 1rem;
+    }
+    .auth-dialog {
+      width: min(420px, 100%);
+      background: var(--bg-card);
+      border: 1px solid var(--border-strong);
+      border-radius: 16px;
+      padding: 1.35rem;
+      box-shadow: var(--shadow);
+      display: grid;
+      gap: 0.75rem;
+    }
   </style>
 </head>
 <body>
+  <div class="auth-overlay hidden" id="auth-overlay">
+    <div class="auth-dialog">
+      <div class="badge accent" style="justify-self:start;">Accès protégé</div>
+      <h2 style="margin:0; font-size:1.15rem;">Connexion requise</h2>
+      <p style="margin:0; font-size:0.84rem; color:var(--text-muted);">
+        Saisissez votre clé d'accès (API key) ou jeton JWT pour ouvrir une session sécurisée.
+      </p>
+      <input type="password" class="text-input" id="auth-token-input" placeholder="Clé API ou jeton JWT..." />
+      <div id="auth-error" class="hidden" style="font-size:0.8rem; color:var(--danger);"></div>
+      <button type="button" class="send-btn" style="justify-content:center;" onclick="submitLogin()">Se connecter</button>
+    </div>
+  </div>
   <div class="app-shell">
     <!-- Left Sidebar -->
     <aside class="sidebar" id="sidebar">
@@ -862,7 +895,7 @@
         </div>
         <div>
           <div class="brand-title">Deep Research Agent</div>
-          <div class="brand-sub">DeepSeek · Tavily · LangGraph</div>
+          <div class="brand-sub">DeepSeek · DuckDuckGo / Tavily · LangGraph</div>
         </div>
       </div>
 
@@ -883,7 +916,10 @@
           <span class="dot" id="health-dot"></span>
           <span id="health-text">API...</span>
         </div>
-        <button class="icon-btn" onclick="toggleTheme()" id="theme-btn" title="Changer de thème">☀️ Clair</button>
+        <div style="display:flex; gap:0.35rem;">
+          <button class="icon-btn hidden" onclick="logoutSession()" id="logout-btn" title="Déconnexion">🔒</button>
+          <button class="icon-btn" onclick="toggleTheme()" id="theme-btn" title="Changer de thème">☀️ Clair</button>
+        </div>
       </div>
     </aside>
 
@@ -920,6 +956,7 @@
             <textarea
               id="question"
               rows="2"
+              maxlength="2000"
               placeholder="Posez une question complexe (ex. Comparez DuckDB et Polars pour l'analytique locale 2025-2026)..."
             ></textarea>
             <div class="composer-bar">
@@ -1133,6 +1170,11 @@
       applyTheme(savedTheme);
       renderHistory();
       checkHealth();
+      checkAuth();
+
+      document.getElementById("auth-token-input").addEventListener("keydown", (e) => {
+        if (e.key === "Enter") submitLogin();
+      });
 
       const ta = document.getElementById("question");
       ta.addEventListener("input", () => {
@@ -1161,6 +1203,57 @@
         document.getElementById("health-dot").className = "dot err";
         document.getElementById("health-text").textContent = "API hors ligne";
       }
+    }
+
+    async function checkAuth() {
+      try {
+        const res = await fetch("/api/auth/me");
+        if (!res.ok) return;
+        const data = await res.json();
+        const overlay = document.getElementById("auth-overlay");
+        const logoutBtn = document.getElementById("logout-btn");
+        if (data.auth_enabled && !data.authenticated) {
+          overlay.classList.remove("hidden");
+          logoutBtn.classList.add("hidden");
+          document.getElementById("auth-token-input").focus();
+        } else {
+          overlay.classList.add("hidden");
+          logoutBtn.classList.toggle("hidden", !data.auth_enabled);
+        }
+      } catch {
+        // Offline / ignored
+      }
+    }
+
+    async function submitLogin() {
+      const input = document.getElementById("auth-token-input");
+      const errEl = document.getElementById("auth-error");
+      const token = (input.value || "").trim();
+      if (!token) return;
+      errEl.classList.add("hidden");
+      try {
+        const res = await fetch("/api/auth/login", {
+          method: "POST",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({ token }),
+        });
+        if (!res.ok) {
+          const data = await res.json().catch(() => ({}));
+          errEl.textContent = data.error || "Identifiants invalides";
+          errEl.classList.remove("hidden");
+          return;
+        }
+        input.value = "";
+        await checkAuth();
+      } catch (err) {
+        errEl.textContent = String(err);
+        errEl.classList.remove("hidden");
+      }
+    }
+
+    async function logoutSession() {
+      await fetch("/api/auth/logout", { method: "POST" });
+      await checkAuth();
     }
 
     function applyTheme(theme) {

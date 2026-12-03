@@ -7,7 +7,9 @@ from types import SimpleNamespace
 from typing import Any
 
 import httpx
+import jwt
 from langgraph.checkpoint.memory import MemorySaver
+from pydantic import SecretStr
 
 from dra.api.app import create_app
 from dra.config import Settings
@@ -133,3 +135,92 @@ async def test_sse_stream_emits_error_event_on_failure() -> None:
         assert resp.status_code == 200
         assert '"event": "error"' in resp.text
         assert "boom during run" in resp.text
+
+
+async def test_api_cookie_auth_thread_isolation_and_input_validation() -> None:
+    """Verify HttpOnly cookie login, thread owner isolation (403), input caps, and headers."""
+    from tests.integration.test_mvp_graph import _ScriptedRouterModel
+
+    url = "https://duckdb.org/docs"
+    sid = make_source_id(url)
+    provider = MockSearchProvider(
+        canned=[
+            SearchResult(
+                source_id=sid,
+                url=url,
+                title="DuckDB Docs",
+                snippet="Out-of-core SQL engine.",
+                score=0.95,
+            )
+        ]
+    )
+    router = _ScriptedRouterModel(clarify_first_need=False, sid=sid)
+    dra_graph = build_graph(
+        checkpointer=MemorySaver(),
+        strong_model=router,
+        medium_model=router,
+        economy_model=router,
+        search_provider=provider,
+    )
+    secret = "test-jwt-secret-with-at-least-32-bytes!"
+    app = create_app(
+        graph_instance=dra_graph,
+        settings_override=Settings(
+            api_auth_enabled=True,
+            api_key=SecretStr("secret-beta-key"),
+            jwt_secret=SecretStr(secret),
+            max_question_chars=120,
+        ),
+    )
+
+    tok_alice = jwt.encode({"sub": "alice"}, secret, algorithm="HS256")
+    tok_bob = jwt.encode({"sub": "bob"}, secret, algorithm="HS256")
+
+    transport = httpx.ASGITransport(app=app)
+    async with httpx.AsyncClient(transport=transport, base_url="http://test") as client:
+        # Unauthenticated requests rejected + security headers attached
+        unauth = await client.post("/api/runs", json={"question": "hi"})
+        assert unauth.status_code == 401
+        assert unauth.headers["X-Content-Type-Options"] == "nosniff"
+        assert unauth.headers["X-Frame-Options"] == "DENY"
+        assert unauth.headers["Cache-Control"] == "no-store"
+
+        me_before = await client.get("/api/auth/me")
+        assert me_before.json()["auth_enabled"] is True
+        assert me_before.json()["authenticated"] is False
+
+        # Login with bad key fails, valid API key sets HttpOnly session cookie
+        bad_login = await client.post("/api/auth/login", json={"token": "wrong"})
+        assert bad_login.status_code == 401
+
+        login = await client.post("/api/auth/login", json={"token": "secret-beta-key"})
+        assert login.status_code == 200 and login.json()["authenticated"] is True
+        me_after = await client.get("/api/auth/me")
+        assert me_after.json()["authenticated"] is True
+
+        # Cookie allows SSE stream without headers; oversized question blocked (400)
+        too_long = await client.get("/api/runs/thr-too-long/stream", params={"question": "x" * 121})
+        assert too_long.status_code == 400
+
+        bad_tid = await client.get("/api/runs/bad$thread!/stream", params={"question": "valid"})
+        assert bad_tid.status_code == 400
+
+        # Logout invalidates cookie
+        await client.post("/api/auth/logout")
+        after_logout = await client.get("/api/auth/me")
+        assert after_logout.json()["authenticated"] is False
+
+    # Multi-user isolation: Alice owns thr-alice-1; Bob gets 403 on export & resume
+    async with httpx.AsyncClient(transport=transport, base_url="http://test") as client_a:
+        res_a = await client_a.post(
+            "/api/runs",
+            headers={"Authorization": f"Bearer {tok_alice}"},
+            json={"thread_id": "thr-alice-1", "question": "DuckDB"},
+        )
+        assert res_a.status_code == 200
+
+        res_b = await client_a.get(
+            "/api/runs/thr-alice-1/export",
+            headers={"Authorization": f"Bearer {tok_bob}"},
+        )
+        assert res_b.status_code == 403
