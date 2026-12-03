@@ -60,12 +60,14 @@ async def test_api_ui_sse_hitl_export_and_feedback(tmp_path: Path) -> None:
         assert "stripRedundantSources" in ui_resp.text
         assert "thumb-up-btn" in ui_resp.text
         assert "feedback-ack" not in ui_resp.text
+        assert 'data-theme="light"' in ui_resp.text
+        assert "sheet-prose" in ui_resp.text
+        assert "edit-pen-btn" in ui_resp.text
+        assert "color-scheme: dark;" in ui_resp.text
 
         beta_resp = await client.get("/beta")
         assert beta_resp.status_code == 200
-        assert 'data-theme="light"' in beta_resp.text
         assert "sheet-prose" in beta_resp.text
-        assert "Revenir à l'interface classique" in beta_resp.text
 
         # SSE stream with HITL plan approval pause + depth preset + rich telemetry
         sse = await client.get(

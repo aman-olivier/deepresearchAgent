@@ -30,7 +30,6 @@ from dra.observability.tracing import build_trace_config
 from dra.security.auth import AuthError, SlidingWindowRateLimiter, verify_credentials
 
 UI_PATH = Path(__file__).resolve().parent / "ui.html"
-BETA_UI_PATH = Path(__file__).resolve().parent / "ui_beta.html"
 _SESSION_COOKIE = "dra_session"
 _THREAD_ID_RE = re.compile(r"^[A-Za-z0-9_-]{1,80}$")
 
@@ -373,7 +372,7 @@ def create_app(
         return HTMLResponse(UI_PATH.read_text(encoding="utf-8"))
 
     async def ui_beta(_request: Request) -> HTMLResponse:
-        return HTMLResponse(BETA_UI_PATH.read_text(encoding="utf-8"))
+        return HTMLResponse(UI_PATH.read_text(encoding="utf-8"))
 
     async def create_run(request: Request) -> JSONResponse:
         ident, err = _authorize(request)
