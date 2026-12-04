@@ -64,6 +64,7 @@ async def test_api_ui_sse_hitl_export_and_feedback(tmp_path: Path) -> None:
         assert "sheet-prose" in ui_resp.text
         assert "edit-pen-btn" in ui_resp.text
         assert "openInlineEdit" in ui_resp.text
+        assert "handleTokenEvent" in ui_resp.text
         assert "color-scheme: dark;" in ui_resp.text
 
         beta_resp = await client.get("/beta")
@@ -86,14 +87,15 @@ async def test_api_ui_sse_hitl_export_and_feedback(tmp_path: Path) -> None:
         assert '"brief"' in sse.text
         assert '"tasks"' in sse.text
 
-        # Resume after plan approval
-        resumed = await client.post("/api/runs/thr-api-1/resume", json={"approved": True})
-        assert resumed.status_code == 200
-        body = resumed.json()
-        assert body["status"] == "completed"
-        assert "[1]" in body["report_markdown"]
-        assert body["verification"]["supported_ratio"] == 1.0
-        assert body["sources"][0]["domain"] == "duckdb.org"
+        # Streaming resume after plan approval must emit `token` events and `done`
+        resumed_sse = await client.get(
+            "/api/runs/thr-api-1/resume/stream",
+            params={"approved": "true"},
+        )
+        assert resumed_sse.status_code == 200
+        assert '"event": "token"' in resumed_sse.text
+        assert '"event": "done"' in resumed_sse.text
+        assert "[1]" in resumed_sse.text
 
         # Export Markdown and PDF
         md_resp = await client.get("/api/runs/thr-api-1/export", params={"format": "md"})

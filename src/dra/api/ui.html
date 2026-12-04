@@ -1125,6 +1125,8 @@
     let currentRunId = null;
     let currentQuestion = "";
     let currentMarkdown = "";
+    let streamedMarkdown = "";
+    let streamRenderTimer = null;
     let currentSources = [];
     let activeEventSource = null;
     let timerInterval = null;
@@ -1286,6 +1288,7 @@
       document.getElementById("run-status-badge").classList.add("hidden");
       document.getElementById("topbar-title").textContent = "Atelier de recherche";
       document.getElementById("send-btn").disabled = false;
+      resetStreamingDraft();
       closeInlineEdit();
       resetFeedbackUI();
       renderSources([]);
@@ -1297,6 +1300,18 @@
       if (activeEventSource) {
         activeEventSource.close();
         activeEventSource = null;
+      }
+      if (streamRenderTimer) {
+        clearTimeout(streamRenderTimer);
+        streamRenderTimer = null;
+      }
+    }
+
+    function resetStreamingDraft() {
+      streamedMarkdown = "";
+      if (streamRenderTimer) {
+        clearTimeout(streamRenderTimer);
+        streamRenderTimer = null;
       }
     }
 
@@ -1413,6 +1428,7 @@
       statusBadge.textContent = "Enquête en cours";
 
       if (!reuseThread) resetStepper();
+      resetStreamingDraft();
       startTimer();
 
       const params = new URLSearchParams({
@@ -1422,13 +1438,22 @@
         depth: selectedDepth,
         search_provider: searchEngine,
       });
-      const es = new EventSource(`/api/runs/${currentThreadId}/stream?${params.toString()}`);
+      connectEventStream(`/api/runs/${currentThreadId}/stream?${params.toString()}`);
+    }
+
+    function connectEventStream(url) {
+      stopStream();
+      const es = new EventSource(url);
       activeEventSource = es;
 
       es.onmessage = (ev) => {
         const msg = JSON.parse(ev.data);
         if (msg.event === "phase") {
           handlePhaseEvent(msg);
+        } else if (msg.event === "token") {
+          handleTokenEvent(msg.text || "");
+        } else if (msg.event === "token_reset") {
+          handleTokenReset();
         } else if (msg.event === "error") {
           stopStream();
           stopTimer();
@@ -1445,6 +1470,49 @@
         stopTimer();
         showError("Connexion perdue avec le serveur. Relancez l'enquête si besoin.");
       };
+    }
+
+    function renderStreamDraft() {
+      streamRenderTimer = null;
+      const canvas = document.getElementById("scroll-canvas");
+      const nearBottom = (canvas.scrollHeight - canvas.scrollTop - canvas.clientHeight) < 160;
+      const displayMd = currentSources.length
+        ? stripRedundantSources(streamedMarkdown)
+        : streamedMarkdown;
+      document.getElementById("report-content").innerHTML = renderMarkdown(displayMd);
+      if (nearBottom) {
+        canvas.scrollTop = canvas.scrollHeight;
+      }
+    }
+
+    function handleTokenEvent(delta) {
+      if (!delta) return;
+      if (!streamedMarkdown) {
+        markStep("write");
+        const statusTag = document.getElementById("phase-status");
+        statusTag.textContent = "Rédaction en direct...";
+        statusTag.className = "status-tag running";
+        document.getElementById("plan-box").classList.add("hidden");
+        document.getElementById("clarify-box").classList.add("hidden");
+        document.getElementById("report-box").classList.remove("hidden");
+        const badge = document.getElementById("report-grounded-badge");
+        badge.className = "status-tag running";
+        badge.textContent = "Rédaction en direct...";
+        document.getElementById("report-cost-badge").textContent = "";
+      }
+      streamedMarkdown += delta;
+      if (!streamRenderTimer) {
+        streamRenderTimer = setTimeout(renderStreamDraft, 65);
+      }
+    }
+
+    function handleTokenReset() {
+      resetStreamingDraft();
+      const statusTag = document.getElementById("phase-status");
+      statusTag.textContent = "Réécriture après vérification...";
+      statusTag.className = "status-tag running";
+      document.getElementById("report-grounded-badge").textContent = "Réécriture en direct...";
+      document.getElementById("report-content").innerHTML = "<p>Mise à jour du dossier suite à la vérification des affirmations...</p>";
     }
 
     function handlePhaseEvent(msg) {
@@ -1557,6 +1625,8 @@
       document.getElementById("plan-box").classList.add("hidden");
       document.getElementById("clarify-box").classList.add("hidden");
       document.getElementById("report-box").classList.remove("hidden");
+      const groundedBadge = document.getElementById("report-grounded-badge");
+      groundedBadge.className = "status-tag done";
 
       currentMarkdown = data.report_markdown || "";
       currentSources = Array.isArray(data.sources) ? data.sources : currentSources;
@@ -1603,25 +1673,16 @@
       startRun(ans, true);
     }
 
-    async function resumePlan(approved) {
+    function resumePlan(approved) {
       document.getElementById("plan-box").classList.add("hidden");
       document.getElementById("phase-status").textContent = approved ? "Collecte des sources..." : "Révision du plan...";
       document.getElementById("phase-status").className = "status-tag running";
+      resetStreamingDraft();
       startTimer();
-      try {
-        const note = document.getElementById("plan-feedback").value.trim();
-        const resp = await fetch(`/api/runs/${currentThreadId}/resume`, {
-          method: "POST",
-          headers: { "Content-Type": "application/json" },
-          body: JSON.stringify(note ? { approved, feedback: note } : { approved }),
-        });
-        stopTimer();
-        if (!resp.ok) throw new Error("HTTP " + resp.status);
-        renderResult(await resp.json());
-      } catch (err) {
-        stopTimer();
-        showError(String(err));
-      }
+      const note = document.getElementById("plan-feedback").value.trim();
+      const params = new URLSearchParams({ approved: String(Boolean(approved)) });
+      if (note) params.set("feedback", note);
+      connectEventStream(`/api/runs/${currentThreadId}/resume/stream?${params.toString()}`);
     }
 
     function renderSources(sources) {

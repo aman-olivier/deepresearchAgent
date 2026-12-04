@@ -11,7 +11,8 @@ from collections.abc import AsyncIterator
 from pathlib import Path
 from typing import Any
 
-from langchain_core.messages import HumanMessage
+from langchain_core.messages import AIMessage, AIMessageChunk, HumanMessage
+from langchain_core.runnables import RunnableConfig
 from langgraph.checkpoint.memory import MemorySaver
 from langgraph.types import Command
 from starlette.applications import Starlette
@@ -402,6 +403,85 @@ def create_app(
         artifacts[thread_id] = payload
         return JSONResponse(payload)
 
+    def _extract_token_text(msg: Any) -> str:
+        if not isinstance(msg, (AIMessage, AIMessageChunk)):
+            return ""
+        content = getattr(msg, "content", "")
+        if isinstance(content, str):
+            return content
+        if isinstance(content, list):
+            parts: list[str] = []
+            for block in content:
+                if isinstance(block, dict) and block.get("type") == "text":
+                    parts.append(str(block.get("text", "")))
+            return "".join(parts)
+        return ""
+
+    def _stream_response(
+        graph_input: Any,
+        cfg: RunnableConfig,
+        thread_id: str,
+        run_id: str,
+    ) -> StreamingResponse:
+        async def _events() -> AsyncIterator[str]:
+            wrote_tokens = False
+            try:
+                async for item in dra_graph.astream(
+                    graph_input,
+                    config=cfg,
+                    stream_mode=["updates", "messages"],
+                ):
+                    if (
+                        isinstance(item, tuple)
+                        and len(item) == 2
+                        and item[0] in ("updates", "messages")
+                    ):
+                        mode, data = item
+                    else:
+                        mode, data = "updates", item
+
+                    if mode == "messages":
+                        msg_chunk, metadata = data
+                        if isinstance(metadata, dict) and metadata.get("langgraph_node") == "write":
+                            delta = _extract_token_text(msg_chunk)
+                            if delta:
+                                wrote_tokens = True
+                                yield f"data: {json.dumps({'event': 'token', 'text': delta})}\n\n"
+                        continue
+
+                    if isinstance(data, dict):
+                        for node_name, update in data.items():
+                            event_data = {
+                                "event": "phase",
+                                "node": node_name,
+                                **_summarize_node_update(node_name, update),
+                            }
+                            yield f"data: {json.dumps(event_data)}\n\n"
+                            if (
+                                node_name == "verify"
+                                and wrote_tokens
+                                and isinstance(update, dict)
+                                and getattr(update.get("verification"), "needs_rewrite", False)
+                            ):
+                                wrote_tokens = False
+                                yield f"data: {json.dumps({'event': 'token_reset'})}\n\n"
+
+                snapshot = await dra_graph.aget_state(cfg)
+                state_vals = dict(snapshot.values)
+                if snapshot.tasks and snapshot.tasks[0].interrupts:
+                    state_vals["__interrupt__"] = snapshot.tasks[0].interrupts
+                payload = _format_run_response(thread_id, run_id, state_vals)
+                artifacts[thread_id] = payload
+                yield f"data: {json.dumps({'event': 'done', 'payload': payload})}\n\n"
+            except Exception as exc:
+                yield f"data: {json.dumps({'event': 'error', 'error': str(exc)})}\n\n"
+
+        return StreamingResponse(
+            _events(),
+            media_type="text/event-stream",
+            headers={"Cache-Control": "no-cache", "X-Accel-Buffering": "no"},
+        )
+
     async def stream_run(request: Request) -> Response:
         ident, err = _authorize(request)
         if err is not None or ident is None:
@@ -459,32 +539,29 @@ def create_app(
             thread_id=thread_id,
             configurable=configurable,
         )
+        return _stream_response(
+            {"messages": [HumanMessage(content=question)]}, cfg, thread_id, run_id
+        )
 
-        async def _events() -> AsyncIterator[str]:
-            try:
-                async for chunk in dra_graph.astream(
-                    {"messages": [HumanMessage(content=question)]},
-                    config=cfg,
-                    stream_mode="updates",
-                ):
-                    for node_name, update in chunk.items():
-                        event_data = {
-                            "event": "phase",
-                            "node": node_name,
-                            **_summarize_node_update(node_name, update),
-                        }
-                        yield f"data: {json.dumps(event_data)}\n\n"
-                snapshot = await dra_graph.aget_state(cfg)
-                state_vals = dict(snapshot.values)
-                if snapshot.tasks and snapshot.tasks[0].interrupts:
-                    state_vals["__interrupt__"] = snapshot.tasks[0].interrupts
-                payload = _format_run_response(thread_id, run_id, state_vals)
-                artifacts[thread_id] = payload
-                yield f"data: {json.dumps({'event': 'done', 'payload': payload})}\n\n"
-            except Exception as exc:
-                yield f"data: {json.dumps({'event': 'error', 'error': str(exc)})}\n\n"
-
-        return StreamingResponse(_events(), media_type="text/event-stream")
+    async def resume_stream(request: Request) -> Response:
+        ident, err = _authorize(request)
+        if err is not None or ident is None:
+            return err or JSONResponse({"error": "Unauthorized"}, status_code=401)
+        thread_id = request.path_params["thread_id"]
+        t_err = _validate_thread_id(thread_id)
+        if t_err is not None:
+            return t_err
+        own_err = _check_thread_access(thread_id, str(ident["identity"]), claim_if_new=False)
+        if own_err is not None:
+            return own_err
+        approved = request.query_params.get("approved", "true").lower() == "true"
+        feedback_text = request.query_params.get("feedback", "").strip()[:1000]
+        resume_payload: dict[str, Any] = {"approved": approved}
+        if feedback_text:
+            resume_payload["feedback"] = feedback_text
+        run_id = str(uuid.uuid4())
+        cfg = build_trace_config(run_id=run_id, thread_id=thread_id)
+        return _stream_response(Command(resume=resume_payload), cfg, thread_id, run_id)
 
     async def resume_run(request: Request) -> JSONResponse:
         ident, err = _authorize(request)
@@ -556,6 +633,7 @@ def create_app(
         Route("/api/auth/logout", auth_logout, methods=["POST"]),
         Route("/api/runs", create_run, methods=["POST"]),
         Route("/api/runs/{thread_id}/stream", stream_run, methods=["GET"]),
+        Route("/api/runs/{thread_id}/resume/stream", resume_stream, methods=["GET"]),
         Route("/api/runs/{thread_id}/resume", resume_run, methods=["POST"]),
         Route("/api/runs/{thread_id}/export", export_run, methods=["GET"]),
         Route("/api/feedback", feedback, methods=["POST"]),
