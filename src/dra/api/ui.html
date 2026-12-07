@@ -1204,6 +1204,16 @@
           </button>
           <div id="kb-upload-status" class="kb-status hidden"></div>
         </div>
+        <div class="kb-upload-box">
+          <div class="kb-field-row">
+            <label class="kb-label" for="kb-search-input">Tester une recherche locale sur vos PDF</label>
+            <div style="display:flex; gap:0.4rem;">
+              <input id="kb-search-input" class="field-input" style="flex:1; min-width:0;" placeholder="Mot-clé ou phrase..." />
+              <button type="button" class="quiet-btn" onclick="searchKnowledgeBase()">Chercher</button>
+            </div>
+          </div>
+          <div id="kb-search-results"></div>
+        </div>
         <div id="kb-doc-list">
           <div class="empty-state">Aucun document interne indexé pour le moment.</div>
         </div>
@@ -1265,6 +1275,12 @@
       });
       document.getElementById("auth-token-input").addEventListener("keydown", (e) => {
         if (e.key === "Enter") submitLogin();
+      });
+      document.getElementById("kb-search-input").addEventListener("keydown", (e) => {
+        if (e.key === "Enter") {
+          e.preventDefault();
+          searchKnowledgeBase();
+        }
       });
       document.getElementById("inline-edit-input").addEventListener("keydown", (e) => {
         if (e.key === "Enter" && !e.shiftKey) {
@@ -1478,6 +1494,40 @@
         }
       } catch (err) {
         showKbStatus("Erreur réseau : " + String(err), "err");
+      }
+    }
+
+    async function searchKnowledgeBase() {
+      const q = (document.getElementById("kb-search-input").value || "").trim();
+      const box = document.getElementById("kb-search-results");
+      if (!q) {
+        box.innerHTML = "";
+        return;
+      }
+      const zone = document.getElementById("kb-zone-filter").value || "";
+      const params = new URLSearchParams({ q, top_k: "5" });
+      if (zone) params.set("zone", zone);
+      box.innerHTML = '<div class="kb-status">Recherche locale...</div>';
+      try {
+        const res = await fetch(`/api/kb/search?${params.toString()}`);
+        const data = await res.json().catch(() => ({}));
+        if (!res.ok) {
+          box.innerHTML = `<div class="kb-status err">${escapeHtml(data.error || "Erreur HTTP " + res.status)}</div>`;
+          return;
+        }
+        const hits = data.results || [];
+        if (!hits.length) {
+          box.innerHTML = '<div class="kb-status">Aucun passage trouvé pour cette requête.</div>';
+          return;
+        }
+        box.innerHTML = hits.map((h) => `
+          <div class="source-entry" style="padding:0.5rem 0;">
+            <div class="source-link is-internal">${escapeHtml(h.title || h.url)}</div>
+            <div class="source-excerpt">${escapeHtml((h.snippet || "").slice(0, 260))}${(h.snippet || "").length > 260 ? "…" : ""}</div>
+          </div>
+        `).join("");
+      } catch (err) {
+        box.innerHTML = `<div class="kb-status err">Erreur réseau : ${escapeHtml(String(err))}</div>`;
       }
     }
 
@@ -1964,8 +2014,13 @@
       }
       if (data.plan && Array.isArray(data.plan.tasks)) {
         parts.push(
-          `<div class="source-entry"><div class="source-meta-line"><strong style="color:var(--ink);">Pistes explorées (${data.plan.tasks.length})</strong></div>` +
-          data.plan.tasks.map((t) => `<div style="font-size:0.82rem; margin:0.25rem 0;">• ${escapeHtml(t.topic)}</div>`).join("") +
+          `<div class="source-entry"><div class="source-meta-line"><strong style="color:var(--ink);">Pistes et requêtes (${data.plan.tasks.length})</strong></div>` +
+          data.plan.tasks.map((t) => {
+            const qs = Array.isArray(t.queries) && t.queries.length
+              ? `<div style="font-size:0.76rem; color:var(--ink-secondary); margin-left:0.75rem;">Requêtes : ${t.queries.map((q) => escapeHtml(q)).join(" · ")}</div>`
+              : "";
+            return `<div style="font-size:0.82rem; margin:0.35rem 0;">• <strong>${escapeHtml(t.topic)}</strong> (${escapeHtml(t.preferred_sources || "web")})${qs}</div>`;
+          }).join("") +
           `</div>`
         );
       }

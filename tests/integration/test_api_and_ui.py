@@ -342,13 +342,30 @@ async def test_api_kb_upload_zone_isolation_and_internal_stream(tmp_path: Path) 
         doc_id = up_json["uploaded"][0]["doc_id"]
         assert up_json["uploaded"][0]["zone"] == "rh-2026"
 
-        # Bob cannot see or delete Alice's document
+        # Bob cannot see, search, or delete Alice's document
         bob_docs = await client.get(
             "/api/kb/documents",
             headers={"Authorization": f"Bearer {tok_bob}"},
         )
         assert bob_docs.status_code == 200
         assert bob_docs.json()["documents"] == []
+
+        bob_search = await client.get(
+            "/api/kb/search",
+            headers={"Authorization": f"Bearer {tok_bob}"},
+            params={"q": "plafond transport"},
+        )
+        assert bob_search.status_code == 200
+        assert bob_search.json()["results"] == []
+
+        alice_search = await client.get(
+            "/api/kb/search",
+            headers={"Authorization": f"Bearer {tok_alice}"},
+            params={"q": "plafond transport", "zone": "rh-2026"},
+        )
+        assert alice_search.status_code == 200
+        assert len(alice_search.json()["results"]) == 1
+        assert "450 EUR" in alice_search.json()["results"][0]["snippet"]
 
         bob_del = await client.delete(
             f"/api/kb/documents/{doc_id}",

@@ -730,6 +730,36 @@ def create_app(
             }
         )
 
+    async def kb_search(request: Request) -> JSONResponse:
+        ident, err = _authorize(request)
+        if err is not None or ident is None:
+            return err or JSONResponse({"error": "Unauthorized"}, status_code=401)
+        query = request.query_params.get("q", "").strip()
+        if not query:
+            return JSONResponse({"results": []})
+        zone = request.query_params.get("zone", "").strip()
+        zones = [normalize_zone(zone)] if zone else None
+        try:
+            top_k = max(1, min(12, int(request.query_params.get("top_k", "5"))))
+        except ValueError:
+            top_k = 5
+        owner = str(ident["identity"])
+        hits = await kb.retrieve(query, top_k=top_k, zones=zones, owner_id=owner)
+        return JSONResponse(
+            {
+                "results": [
+                    {
+                        "source_id": h.source_id,
+                        "url": h.url,
+                        "title": h.title,
+                        "snippet": h.snippet,
+                        "score": h.score,
+                    }
+                    for h in hits
+                ]
+            }
+        )
+
     routes = [
         Route("/health", health, methods=["GET"]),
         Route("/", ui, methods=["GET"]),
@@ -739,6 +769,7 @@ def create_app(
         Route("/api/auth/logout", auth_logout, methods=["POST"]),
         Route("/api/kb/documents", kb_list, methods=["GET"]),
         Route("/api/kb/upload", kb_upload, methods=["POST"]),
+        Route("/api/kb/search", kb_search, methods=["GET"]),
         Route("/api/kb/documents/{doc_id}", kb_delete, methods=["DELETE"]),
         Route("/api/runs", create_run, methods=["POST"]),
         Route("/api/runs/{thread_id}/stream", stream_run, methods=["GET"]),
