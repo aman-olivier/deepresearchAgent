@@ -274,7 +274,7 @@
       overflow-y: auto;
       overflow-x: hidden;
       min-width: 0;
-      padding: 2rem 1.75rem 4rem;
+      padding: 1.25rem 1.75rem 3.5rem;
     }
     .sheet-column {
       max-width: 780px;
@@ -283,26 +283,7 @@
       margin: 0 auto;
     }
 
-    /* Editorial Hero & Query Workshop */
-    .opening {
-      padding: 2.2rem 0 1.4rem;
-      border-bottom: 1px solid var(--rule);
-      margin-bottom: 1.5rem;
-    }
-    .opening h1 {
-      font-family: var(--font-serif);
-      font-size: clamp(1.75rem, 3.1vw, 2.35rem);
-      font-weight: 700;
-      line-height: 1.18;
-      letter-spacing: -0.02em;
-      margin: 0;
-    }
-    .opening p {
-      margin: 0.7rem 0 0;
-      max-width: 58ch;
-      color: var(--ink-secondary);
-      font-size: 0.96rem;
-    }
+    /* Query Workshop */
 
     .query-workshop {
       border: 1px solid var(--rule-strong);
@@ -751,12 +732,6 @@
       text-overflow: ellipsis;
     }
     .marg-tab.active { color: var(--accent); border-bottom-color: var(--accent); }
-    .kb-intro {
-      font-size: 0.78rem;
-      color: var(--ink-secondary);
-      line-height: 1.45;
-      margin: 0 0 0.75rem;
-    }
     .kb-upload-box {
       padding: 0.75rem;
       border: 1px solid var(--rule-strong);
@@ -1067,15 +1042,6 @@
 
       <div class="sheet-scroll" id="scroll-canvas">
         <div class="sheet-column">
-          <!-- Hero -->
-          <section class="opening" id="hero-section">
-            <h1>Enquêter sur un sujet complexe et vérifier chaque source.</h1>
-            <p>
-              Posez votre question ci-dessous. L'agent décompose le sujet, croise des sources
-              web ou académiques, vérifie chaque affirmation puis rédige un dossier annoté.
-            </p>
-          </section>
-
           <!-- Query Workshop (docked to bottom once conversation begins) -->
           <div id="composer-home-slot">
             <section class="query-workshop" id="composer-box">
@@ -1299,9 +1265,6 @@
         <div class="empty-state">Les sources consultées apparaîtront ici dès le début de l'enquête.</div>
       </div>
       <div class="marg-scroll hidden" id="kb-pane">
-        <p class="kb-intro">
-          Documents privés indexés localement sur CPU (SQLite FTS5). En mode « Base interne », aucune requête ne part sur Internet.
-        </p>
         <div class="kb-upload-box">
           <div class="kb-field-row">
             <label class="kb-label" for="kb-zone-input">Zone documentaire</label>
@@ -1746,7 +1709,6 @@
       totalFindings = 0;
 
       document.getElementById("conversation-turns").innerHTML = "";
-      document.getElementById("hero-section").classList.remove("hidden");
       dockComposerHome();
       document.getElementById("starters-grid").classList.remove("hidden");
       document.getElementById("active-question-card").classList.add("hidden");
@@ -1992,7 +1954,6 @@
       const searchScope = document.getElementById("search-scope").value;
       const kbZone = document.getElementById("kb-zone-filter").value;
 
-      document.getElementById("hero-section").classList.add("hidden");
       document.getElementById("starters-grid").classList.add("hidden");
       dockComposerBottom();
       setComposerBusy(true);
@@ -2464,7 +2425,6 @@
       currentRunId = item.run_id;
       currentQuestion = item.question;
       document.getElementById("conversation-turns").innerHTML = "";
-      document.getElementById("hero-section").classList.add("hidden");
       document.getElementById("starters-grid").classList.add("hidden");
       dockComposerBottom();
       document.getElementById("active-question-card").classList.remove("hidden");
