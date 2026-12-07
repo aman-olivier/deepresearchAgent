@@ -28,7 +28,7 @@ from dra.config import Settings, get_settings
 from dra.graph import build_graph
 from dra.observability.feedback import submit_user_feedback
 from dra.observability.tracing import build_trace_config
-from dra.providers.knowledge_base import EnterpriseKnowledgeBase, normalize_zone
+from dra.providers.knowledge_base import EnterpriseKnowledgeBase, is_overview_query, normalize_zone
 from dra.security.auth import AuthError, SlidingWindowRateLimiter, verify_credentials
 
 UI_PATH = Path(__file__).resolve().parent / "ui.html"
@@ -735,8 +735,6 @@ def create_app(
         if err is not None or ident is None:
             return err or JSONResponse({"error": "Unauthorized"}, status_code=401)
         query = request.query_params.get("q", "").strip()
-        if not query:
-            return JSONResponse({"results": []})
         zone = request.query_params.get("zone", "").strip()
         zones = [normalize_zone(zone)] if zone else None
         try:
@@ -744,7 +742,12 @@ def create_app(
         except ValueError:
             top_k = 5
         owner = str(ident["identity"])
-        hits = await kb.retrieve(query, top_k=top_k, zones=zones, owner_id=owner)
+        if not query or is_overview_query(query):
+            hits = await kb.read_document(
+                None, start_chunk=0, limit=top_k, zones=zones, owner_id=owner
+            )
+        else:
+            hits = await kb.retrieve(query, top_k=top_k, zones=zones, owner_id=owner)
         return JSONResponse(
             {
                 "results": [
@@ -760,6 +763,29 @@ def create_app(
             }
         )
 
+    async def kb_preview(request: Request) -> JSONResponse:
+        ident, err = _authorize(request)
+        if err is not None or ident is None:
+            return err or JSONResponse({"error": "Unauthorized"}, status_code=401)
+        doc_id = str(request.path_params["doc_id"])
+        owner = str(ident["identity"])
+        hits = await kb.read_document(doc_id, start_chunk=0, limit=6, owner_id=owner)
+        if not hits:
+            return JSONResponse({"error": "Document not found or forbidden"}, status_code=404)
+        return JSONResponse(
+            {
+                "doc_id": doc_id,
+                "chunks": [
+                    {
+                        "url": h.url,
+                        "title": h.title,
+                        "snippet": h.snippet,
+                    }
+                    for h in hits
+                ],
+            }
+        )
+
     routes = [
         Route("/health", health, methods=["GET"]),
         Route("/", ui, methods=["GET"]),
@@ -770,6 +796,7 @@ def create_app(
         Route("/api/kb/documents", kb_list, methods=["GET"]),
         Route("/api/kb/upload", kb_upload, methods=["POST"]),
         Route("/api/kb/search", kb_search, methods=["GET"]),
+        Route("/api/kb/documents/{doc_id}/preview", kb_preview, methods=["GET"]),
         Route("/api/kb/documents/{doc_id}", kb_delete, methods=["DELETE"]),
         Route("/api/runs", create_run, methods=["POST"]),
         Route("/api/runs/{thread_id}/stream", stream_run, methods=["GET"]),

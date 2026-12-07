@@ -1204,11 +1204,22 @@
           </button>
           <div id="kb-upload-status" class="kb-status hidden"></div>
         </div>
+        <div id="kb-quick-actions" class="kb-upload-box hidden">
+          <div class="kb-label">Actions rapides sur vos documents</div>
+          <div style="display:flex; flex-direction:column; gap:0.4rem;">
+            <button type="button" class="primary-btn" onclick="summarizeAllKnowledge()" style="width:100%;">
+              Résumer tous les documents internes
+            </button>
+            <button type="button" class="quiet-btn" onclick="prepareInternalQuestion()" style="width:100%; text-align:center;">
+              Poser une question sur mes documents
+            </button>
+          </div>
+        </div>
         <div class="kb-upload-box">
           <div class="kb-field-row">
-            <label class="kb-label" for="kb-search-input">Tester une recherche locale sur vos PDF</label>
+            <label class="kb-label" for="kb-search-input">Tester ou prévisualiser vos PDF</label>
             <div style="display:flex; gap:0.4rem;">
-              <input id="kb-search-input" class="field-input" style="flex:1; min-width:0;" placeholder="Mot-clé ou phrase..." />
+              <input id="kb-search-input" class="field-input" style="flex:1; min-width:0;" placeholder="Mot-clé (ou vide pour aperçu)..." />
               <button type="button" class="quiet-btn" onclick="searchKnowledgeBase()">Chercher</button>
             </div>
           </div>
@@ -1427,6 +1438,8 @@
       if (zoneNames.includes(currentZone)) zoneFilter.value = currentZone;
 
       const listEl = document.getElementById("kb-doc-list");
+      const quickBox = document.getElementById("kb-quick-actions");
+      if (quickBox) quickBox.classList.toggle("hidden", !docs.length);
       if (!docs.length) {
         listEl.innerHTML = '<div class="empty-state">Aucun document interne indexé pour le moment.</div>';
         return;
@@ -1441,12 +1454,92 @@
             </div>
             <div class="source-link is-internal">${escapeHtml(d.filename)}</div>
             <div class="kb-doc-actions">
-              <span>Indexé localement</span>
-              <button type="button" class="kb-del-btn" onclick="deleteKnowledgeDoc('${escapeHtml(d.doc_id)}')" aria-label="Supprimer ${escapeHtml(d.filename)}">Supprimer</button>
+              <div style="display:flex; gap:0.35rem; flex-wrap:wrap;">
+                <button type="button" class="quiet-btn" style="padding:0.18rem 0.5rem; font-size:0.74rem;"
+                  data-filename="${escapeHtml(d.filename)}"
+                  data-zone="${escapeHtml(d.zone || "general")}"
+                  onclick="summarizeKnowledgeDoc(this.dataset.filename, this.dataset.zone)">Résumer</button>
+                <button type="button" class="quiet-btn" style="padding:0.18rem 0.5rem; font-size:0.74rem;"
+                  data-doc-id="${escapeHtml(d.doc_id)}"
+                  onclick="previewKnowledgeDoc(this.dataset.docId)">Aperçu</button>
+              </div>
+              <button type="button" class="kb-del-btn"
+                data-doc-id="${escapeHtml(d.doc_id)}"
+                onclick="deleteKnowledgeDoc(this.dataset.docId)"
+                aria-label="Supprimer ${escapeHtml(d.filename)}">Supprimer</button>
             </div>
           </div>
         `;
       }).join("");
+    }
+
+    function activateInternalMode(zone = "") {
+      const scopeEl = document.getElementById("search-scope");
+      scopeEl.value = "internal";
+      onScopeChange();
+      if (zone) {
+        const zEl = document.getElementById("kb-zone-filter");
+        if (Array.from(zEl.options).some((o) => o.value === zone)) {
+          zEl.value = zone;
+        }
+      }
+    }
+
+    function summarizeKnowledgeDoc(filename, zone) {
+      activateInternalMode(zone);
+      document.getElementById("clarify-toggle").checked = false;
+      const prompt = `Fais un résumé clair et structuré du document interne « ${filename} » (sujet principal, thèmes abordés, points clés et conclusions) en citant les pages.`;
+      startRun(prompt, false);
+    }
+
+    function summarizeAllKnowledge() {
+      activateInternalMode("");
+      document.getElementById("clarify-toggle").checked = false;
+      const prompt = "Fais un résumé structuré et fidèle de tous les documents internes disponibles (thèmes principaux, points clés, obligations ou chiffres importants et synthèse par document) en citant les pages.";
+      startRun(prompt, false);
+    }
+
+    function prepareInternalQuestion() {
+      activateInternalMode("");
+      if (!document.getElementById("composer-box").classList.contains("hidden")) {
+        const ta = document.getElementById("question");
+        if (!ta.value.trim()) {
+          ta.value = "Dans mes documents internes, est-il question de ";
+        }
+        ta.focus();
+      } else {
+        resetSession();
+        activateInternalMode("");
+        const ta = document.getElementById("question");
+        ta.value = "Dans mes documents internes, ";
+        ta.focus();
+      }
+    }
+
+    async function previewKnowledgeDoc(docId) {
+      const box = document.getElementById("kb-search-results");
+      box.innerHTML = '<div class="kb-status">Chargement des premiers extraits...</div>';
+      try {
+        const res = await fetch(`/api/kb/documents/${encodeURIComponent(docId)}/preview`);
+        const data = await res.json().catch(() => ({}));
+        if (!res.ok) {
+          box.innerHTML = `<div class="kb-status err">${escapeHtml(data.error || "Erreur HTTP " + res.status)}</div>`;
+          return;
+        }
+        const chunks = data.chunks || [];
+        if (!chunks.length) {
+          box.innerHTML = '<div class="kb-status">Aucun extrait textuel disponible.</div>';
+          return;
+        }
+        box.innerHTML = chunks.map((c) => `
+          <div class="source-entry" style="padding:0.5rem 0;">
+            <div class="source-link is-internal">${escapeHtml(c.title || c.url)}</div>
+            <div class="source-excerpt">${escapeHtml((c.snippet || "").slice(0, 320))}${(c.snippet || "").length > 320 ? "…" : ""}</div>
+          </div>
+        `).join("");
+      } catch (err) {
+        box.innerHTML = `<div class="kb-status err">Erreur réseau : ${escapeHtml(String(err))}</div>`;
+      }
     }
 
     async function uploadKnowledgeFiles() {
@@ -1474,7 +1567,10 @@
         const totalChunks = (data.uploaded || []).reduce((acc, u) => acc + (u.chunk_count || 0), 0);
         input.value = "";
         renderKnowledgeBase(data.documents || [], data.zones || []);
-        showKbStatus(`${added} fichier(s) indexé(s) (${totalChunks} extraits) dans la zone « ${zone} ».`, "ok");
+        if (document.getElementById("search-scope").value === "web") {
+          activateInternalMode("");
+        }
+        showKbStatus(`${added} fichier(s) indexé(s) (${totalChunks} extraits, zone « ${zone} »). Mode Base interne activé.`, "ok");
       } catch (err) {
         showKbStatus("Échec de l'envoi : " + String(err), "err");
       } finally {
@@ -1500,12 +1596,9 @@
     async function searchKnowledgeBase() {
       const q = (document.getElementById("kb-search-input").value || "").trim();
       const box = document.getElementById("kb-search-results");
-      if (!q) {
-        box.innerHTML = "";
-        return;
-      }
       const zone = document.getElementById("kb-zone-filter").value || "";
-      const params = new URLSearchParams({ q, top_k: "5" });
+      const params = new URLSearchParams({ top_k: "5" });
+      if (q) params.set("q", q);
       if (zone) params.set("zone", zone);
       box.innerHTML = '<div class="kb-status">Recherche locale...</div>';
       try {

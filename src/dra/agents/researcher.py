@@ -15,7 +15,7 @@ from dra.config import Settings
 from dra.middleware.stack import build_researcher_middleware
 from dra.observability.logging import get_logger
 from dra.prompts import load_prompt
-from dra.providers.knowledge_base import EnterpriseKnowledgeBase
+from dra.providers.knowledge_base import EnterpriseKnowledgeBase, build_internal_context_hint
 from dra.providers.models import get_chat_model, invoke_structured
 from dra.providers.search import PrivateRetriever, SearchProvider
 from dra.state import BudgetState, Finding, ResearchBrief, ResearchTask, Source
@@ -23,6 +23,8 @@ from dra.tools.fetch import make_fetch_page_tool
 from dra.tools.search import (
     build_search_provider,
     make_academic_search_tool,
+    make_internal_list_tool,
+    make_internal_read_tool,
     make_internal_search_tool,
     make_web_search_tool,
 )
@@ -98,6 +100,24 @@ async def run_researcher_task(
                 owner_id=settings.knowledge_owner_id,
             ),
         )
+        if isinstance(active_retriever, EnterpriseKnowledgeBase):
+            tools.insert(
+                1,
+                make_internal_list_tool(
+                    active_retriever,
+                    zones=settings.knowledge_zones or None,
+                    owner_id=settings.knowledge_owner_id,
+                ),
+            )
+            tools.insert(
+                2,
+                make_internal_read_tool(
+                    active_retriever,
+                    source_sink=source_sink,
+                    zones=settings.knowledge_zones or None,
+                    owner_id=settings.knowledge_owner_id,
+                ),
+            )
 
     today = datetime.now(UTC).strftime("%Y-%m-%d")
     system_prompt = load_prompt("researcher").format(
@@ -124,13 +144,37 @@ async def run_researcher_task(
         name=f"researcher-{task.task_id}",
     )
 
+    inventory_hint = ""
+    if settings.search_scope in ("internal", "hybrid"):
+        if owned_kb is not None:
+            inventory_hint = (
+                "\nAvailable internal documents:\n"
+                + owned_kb.format_inventory(
+                    zones=settings.knowledge_zones or None,
+                    owner_id=settings.knowledge_owner_id,
+                )
+                + "\n"
+            )
+        elif isinstance(private_retriever, EnterpriseKnowledgeBase):
+            inventory_hint = (
+                "\nAvailable internal documents:\n"
+                + private_retriever.format_inventory(
+                    zones=settings.knowledge_zones or None,
+                    owner_id=settings.knowledge_owner_id,
+                )
+                + "\n"
+            )
+        else:
+            inventory_hint = build_internal_context_hint(settings)
+
     scope_hint = (
-        "INTERNAL-ONLY MODE: External web search is disabled. Use ONLY `internal_search` "
-        "on the private enterprise knowledge base.\n"
+        "INTERNAL-ONLY MODE: External web search is disabled. Use ONLY `internal_search`, "
+        "`list_internal_documents`, and `read_internal_document` on the private knowledge base. "
+        "For summarization or broad questions, inspect pages via `read_internal_document`.\n"
         if settings.search_scope == "internal"
         else (
-            "HYBRID MODE: Query BOTH `internal_search` (private enterprise documents) and "
-            "`web_search` (public web).\n"
+            "HYBRID MODE: Query BOTH internal tools (`internal_search`, `read_internal_document`) "
+            "and `web_search` (public web).\n"
             if settings.search_scope == "hybrid"
             else ""
         )
@@ -140,6 +184,7 @@ async def run_researcher_task(
         f"Your assigned sub-topic ({task.task_id}): {task.topic}\n"
         f"Suggested initial queries: {', '.join(task.queries) or task.topic}\n"
         f"{scope_hint}"
+        f"{inventory_hint}"
         "Gather verifiable evidence and cite exact source_id values."
     )
 

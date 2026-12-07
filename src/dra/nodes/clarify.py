@@ -13,6 +13,7 @@ from langgraph.types import Command
 from dra.config import Settings
 from dra.observability.logging import get_logger
 from dra.prompts import get_all_prompt_hashes, load_prompt
+from dra.providers.knowledge_base import build_internal_context_hint
 from dra.providers.models import get_chat_model, invoke_structured
 from dra.state import ClarificationDecision, ResearchState
 
@@ -51,6 +52,7 @@ async def clarify_node(
     conversation = get_buffer_string(messages)
     today = datetime.now(UTC).strftime("%Y-%m-%d")
     prompt = load_prompt("clarify").format(today=today, conversation=conversation)
+    prompt += build_internal_context_hint(settings)
 
     model = get_chat_model("strong", settings=settings, override_model=model_override)
     decision = await invoke_structured(

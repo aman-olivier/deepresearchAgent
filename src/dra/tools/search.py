@@ -8,7 +8,7 @@ from langchain_core.tools import BaseTool, tool
 
 from dra.config import Settings
 from dra.providers.cache import CachedSearchProvider
-from dra.providers.knowledge_base import EnterpriseKnowledgeBase
+from dra.providers.knowledge_base import EnterpriseKnowledgeBase, is_overview_query
 from dra.providers.search import (
     ArxivSearchProvider,
     BudgetedSearchProvider,
@@ -179,12 +179,32 @@ def make_internal_search_tool(
         """Search private enterprise documents inside allowed zones and tag by source_id."""
         bounded_k = max(1, min(12, top_k))
         if isinstance(retriever, EnterpriseKnowledgeBase):
-            results = await retriever.retrieve(
-                query,
-                top_k=bounded_k,
-                zones=zones or None,
-                owner_id=owner_id,
-            )
+            if is_overview_query(query):
+                results = await retriever.read_document(
+                    None,
+                    start_chunk=0,
+                    limit=max(bounded_k, 8),
+                    zones=zones or None,
+                    owner_id=owner_id,
+                )
+            else:
+                results = await retriever.retrieve(
+                    query,
+                    top_k=bounded_k,
+                    zones=zones or None,
+                    owner_id=owner_id,
+                )
+                if not results:
+                    inventory = retriever.format_inventory(
+                        zones=zones or None,
+                        owner_id=owner_id,
+                    )
+                    return (
+                        f"No exact keyword matches for '{query}' in the selected knowledge zones.\n"
+                        f"Available documents in scope:\n{inventory}\n"
+                        "To inspect or summarize a document even without matching keywords, "
+                        "call `read_internal_document(doc_id_or_name=..., start_chunk=0, limit=8)`."
+                    )
         else:
             results = await retriever.retrieve(query, top_k=bounded_k)
         if not results:
@@ -193,3 +213,59 @@ def make_internal_search_tool(
         return format_search_results(results)
 
     return internal_search
+
+
+def make_internal_list_tool(
+    retriever: EnterpriseKnowledgeBase,
+    *,
+    zones: list[str] | None = None,
+    owner_id: str | None = None,
+) -> BaseTool:
+    """Create a tool listing available internal documents inside allowed zones."""
+
+    @tool("list_internal_documents")
+    async def list_internal_documents() -> str:
+        """List all uploaded private documents (`doc_id`, filename, zone, chunks) in scope."""
+        return retriever.format_inventory(zones=zones or None, owner_id=owner_id)
+
+    return list_internal_documents
+
+
+def make_internal_read_tool(
+    retriever: EnterpriseKnowledgeBase,
+    source_sink: dict[str, Source] | None = None,
+    *,
+    zones: list[str] | None = None,
+    owner_id: str | None = None,
+) -> BaseTool:
+    """Create a tool reading sequential pages/chunks from uploaded internal documents."""
+
+    @tool("read_internal_document")
+    async def read_internal_document(
+        doc_id_or_name: str = "",
+        start_chunk: int = 0,
+        limit: int = 8,
+    ) -> str:
+        """Read sequential pages/chunks of an internal document for summarization or inspection.
+
+        Pass `doc_id_or_name` (exact `doc_id`, partial filename, or empty string for all docs),
+        `start_chunk` (0-based offset), and `limit` (1-12 chunks).
+        """
+        bounded_limit = max(1, min(12, limit))
+        results = await retriever.read_document(
+            doc_id_or_name or None,
+            start_chunk=max(0, start_chunk),
+            limit=bounded_limit,
+            zones=zones or None,
+            owner_id=owner_id,
+        )
+        if not results:
+            inventory = retriever.format_inventory(zones=zones or None, owner_id=owner_id)
+            return (
+                f"No chunks found at offset {start_chunk} for '{doc_id_or_name or 'all'}'.\n"
+                f"Available documents:\n{inventory}"
+            )
+        _record_results(results, source_sink)
+        return format_search_results(results)
+
+    return read_internal_document

@@ -19,6 +19,137 @@ from dra.providers.search import PrivateRetriever, SearchResult, make_source_id
 ALLOWED_KB_EXTENSIONS = frozenset({".txt", ".md", ".csv", ".json", ".pdf"})
 _ZONE_CLEAN_RE = re.compile(r"[^a-z0-9_-]+")
 _WORD_RE = re.compile(r"\w+", re.UNICODE)
+_QUERY_STOPWORDS = frozenset(
+    {
+        # French stopwords & meta-words
+        "le",
+        "la",
+        "les",
+        "un",
+        "une",
+        "des",
+        "du",
+        "de",
+        "d",
+        "et",
+        "ou",
+        "en",
+        "dans",
+        "sur",
+        "pour",
+        "par",
+        "avec",
+        "sans",
+        "est",
+        "sont",
+        "ce",
+        "cet",
+        "cette",
+        "ces",
+        "qui",
+        "que",
+        "quoi",
+        "quel",
+        "quelle",
+        "quels",
+        "quelles",
+        "dont",
+        "comment",
+        "moi",
+        "nous",
+        "vous",
+        "il",
+        "elle",
+        "on",
+        "se",
+        "mon",
+        "ma",
+        "mes",
+        "nos",
+        "vos",
+        "document",
+        "documents",
+        "fichier",
+        "fichiers",
+        "pdf",
+        "texte",
+        "contenu",
+        "page",
+        "resumer",
+        "resume",
+        "resumes",
+        "synthese",
+        "synthetiser",
+        "analyser",
+        "analyse",
+        "parle",
+        "parlent",
+        "sujet",
+        "informations",
+        "information",
+        "trouver",
+        "chercher",
+        "donner",
+        "donne",
+        "dire",
+        "dit",
+        "expliquer",
+        "explique",
+        "base",
+        "interne",
+        # English / Italian / Spanish common words
+        "the",
+        "and",
+        "for",
+        "with",
+        "from",
+        "this",
+        "that",
+        "what",
+        "about",
+        "which",
+        "summarize",
+        "summary",
+        "overview",
+        "explain",
+        "file",
+        "files",
+        "read",
+        "lo",
+        "gli",
+        "una",
+        "del",
+        "della",
+        "che",
+        "come",
+        "cosa",
+        "con",
+        "per",
+    }
+)
+_OVERVIEW_TERMS = frozenset(
+    {
+        "resume",
+        "resumer",
+        "resumes",
+        "synthese",
+        "synthetiser",
+        "apercu",
+        "sommaire",
+        "presentation",
+        "presenter",
+        "contenu",
+        "theme",
+        "themes",
+        "sujet",
+        "global",
+        "general",
+        "summary",
+        "summarize",
+        "overview",
+        "tldr",
+    }
+)
 
 
 def normalize_zone(zone: str | None) -> str:
@@ -91,9 +222,24 @@ def chunk_text(text: str, *, chunk_size: int = 900, overlap: int = 120) -> list[
     return chunks
 
 
+def _strip_accents(text: str) -> str:
+    return unicodedata.normalize("NFKD", text).encode("ascii", "ignore").decode("ascii")
+
+
+def is_overview_query(query: str) -> bool:
+    """Return True when a query asks for a summary/overview rather than specific keywords."""
+    tokens = [_strip_accents(t) for t in _WORD_RE.findall(query.lower())]
+    meaningful = [t for t in tokens if len(t) >= 2 and t not in _QUERY_STOPWORDS]
+    if any(t in _OVERVIEW_TERMS for t in tokens) and len(meaningful) <= 3:
+        return True
+    return len(meaningful) == 0
+
+
 def _build_fts_query(query: str) -> str:
     tokens = _WORD_RE.findall(query.lower())
-    filtered = [t for t in tokens if len(t) >= 2] or tokens
+    filtered = [t for t in tokens if len(t) >= 2 and _strip_accents(t) not in _QUERY_STOPWORDS] or [
+        t for t in tokens if len(t) >= 2
+    ]
     unique = list(dict.fromkeys(filtered))[:12]
     if not unique:
         return ""
@@ -289,6 +435,47 @@ class EnterpriseKnowledgeBase(PrivateRetriever):
             self._conn.commit()
             return cur.rowcount > 0
 
+    @staticmethod
+    def _rows_to_results(rows: list[sqlite3.Row]) -> list[SearchResult]:
+        results: list[SearchResult] = []
+        for idx, row in enumerate(rows):
+            doc_id = str(row["doc_id"])
+            zone = str(row["zone"])
+            filename = str(row["filename"])
+            page_num = row["page_num"]
+            chunk_id = int(row["chunk_id"])
+            loc = f"p{page_num}" if page_num is not None else f"c{chunk_id}"
+            url = f"kb://{zone}/{doc_id}/{loc}"
+            page_label = f", p.{page_num}" if page_num is not None else ""
+            results.append(
+                SearchResult(
+                    source_id=make_source_id(url),
+                    url=url,
+                    title=f"{filename} (zone: {zone}{page_label})",
+                    snippet=str(row["content"])[:1500],
+                    score=round(max(0.55, min(0.99, 0.96 - idx * 0.04)), 3),
+                    source_type="official",
+                )
+            )
+        return results
+
+    @staticmethod
+    def _scope_filters(
+        zones: list[str] | None,
+        owner_id: str | None,
+    ) -> tuple[str, list[Any]]:
+        norm_zones = [normalize_zone(z) for z in zones if z and z.strip()] if zones else []
+        filters: list[str] = []
+        params: list[Any] = []
+        if norm_zones:
+            placeholders = ", ".join("?" for _ in norm_zones)
+            filters.append(f"c.zone IN ({placeholders})")
+            params.extend(norm_zones)
+        if owner_id is not None:
+            filters.append("d.owner_id = ?")
+            params.append(owner_id)
+        return (f"AND {' AND '.join(filters)}" if filters else ""), params
+
     def search_sync(
         self,
         query: str,
@@ -298,19 +485,8 @@ class EnterpriseKnowledgeBase(PrivateRetriever):
         owner_id: str | None = None,
     ) -> list[SearchResult]:
         """Run synchronous FTS5 BM25 search with LIKE fallback across allowed zones."""
-        norm_zones = [normalize_zone(z) for z in zones if z and z.strip()] if zones else []
         fts_query = _build_fts_query(query)
-
-        filters: list[str] = []
-        filter_params: list[Any] = []
-        if norm_zones:
-            placeholders = ", ".join("?" for _ in norm_zones)
-            filters.append(f"c.zone IN ({placeholders})")
-            filter_params.extend(norm_zones)
-        if owner_id is not None:
-            filters.append("d.owner_id = ?")
-            filter_params.append(owner_id)
-        extra_where = f"AND {' AND '.join(filters)}" if filters else ""
+        extra_where, filter_params = self._scope_filters(zones, owner_id)
 
         rows: list[sqlite3.Row] = []
         with self._lock:
@@ -341,27 +517,86 @@ class EnterpriseKnowledgeBase(PrivateRetriever):
                     sql_like, [like_term, like_term, *filter_params, top_k]
                 ).fetchall()
 
-        results: list[SearchResult] = []
-        for idx, row in enumerate(rows):
-            doc_id = str(row["doc_id"])
-            zone = str(row["zone"])
-            filename = str(row["filename"])
-            page_num = row["page_num"]
-            chunk_id = int(row["chunk_id"])
-            loc = f"p{page_num}" if page_num is not None else f"c{chunk_id}"
-            url = f"kb://{zone}/{doc_id}/{loc}"
-            page_label = f", p.{page_num}" if page_num is not None else ""
-            results.append(
-                SearchResult(
-                    source_id=make_source_id(url),
-                    url=url,
-                    title=f"{filename} (zone: {zone}{page_label})",
-                    snippet=str(row["content"])[:1500],
-                    score=round(max(0.55, min(0.99, 0.96 - idx * 0.04)), 3),
-                    source_type="official",
-                )
+        return self._rows_to_results(rows)
+
+    def get_document_chunks_sync(
+        self,
+        doc_id_or_name: str | None = None,
+        *,
+        start_chunk: int = 0,
+        limit: int = 8,
+        zones: list[str] | None = None,
+        owner_id: str | None = None,
+    ) -> list[SearchResult]:
+        """Read sequential chunks/pages from internal documents for summarization or browsing."""
+        extra_where, filter_params = self._scope_filters(zones, owner_id)
+        target = (doc_id_or_name or "").strip()
+        target_clause = ""
+        target_params: list[Any] = []
+        if target and target.lower() != "all":
+            target_clause = "AND (c.doc_id = ? OR LOWER(c.filename) LIKE ?)"
+            target_params.extend([target, f"%{target.lower()}%"])
+
+        safe_limit = max(1, min(16, limit))
+        safe_offset = max(0, start_chunk)
+        sql = f"""
+            SELECT c.chunk_id, c.doc_id, c.zone, c.filename, c.page_num, c.content
+            FROM kb_chunks c
+            JOIN kb_documents d ON d.doc_id = c.doc_id
+            WHERE 1=1
+            {extra_where}
+            {target_clause}
+            ORDER BY d.created_at DESC, c.chunk_id ASC
+            LIMIT ? OFFSET ?
+        """
+        with self._lock:
+            rows = self._conn.execute(
+                sql, [*filter_params, *target_params, safe_limit, safe_offset]
+            ).fetchall()
+        return self._rows_to_results(rows)
+
+    async def read_document(
+        self,
+        doc_id_or_name: str | None = None,
+        *,
+        start_chunk: int = 0,
+        limit: int = 8,
+        zones: list[str] | None = None,
+        owner_id: str | None = None,
+    ) -> list[SearchResult]:
+        """Read sequential document chunks asynchronously."""
+        return await asyncio.to_thread(
+            self.get_document_chunks_sync,
+            doc_id_or_name,
+            start_chunk=start_chunk,
+            limit=limit,
+            zones=zones,
+            owner_id=owner_id,
+        )
+
+    def format_inventory(
+        self,
+        *,
+        zones: list[str] | None = None,
+        owner_id: str | None = None,
+        max_docs: int = 20,
+    ) -> str:
+        """Return a concise inventory string of uploaded internal documents in scope."""
+        docs = self.list_documents(owner_id=owner_id)
+        if zones:
+            allowed = {normalize_zone(z) for z in zones if z and z.strip()}
+            if allowed:
+                docs = [d for d in docs if d.get("zone") in allowed]
+        if not docs:
+            return "No internal documents uploaded in the selected zones."
+        lines = [
+            (
+                f"- doc_id={d['doc_id']} | filename={d['filename']} | "
+                f"zone={d['zone']} | chunks={d['chunk_count']}"
             )
-        return results
+            for d in docs[:max_docs]
+        ]
+        return "\n".join(lines)
 
     async def retrieve(
         self,
@@ -384,3 +619,32 @@ class EnterpriseKnowledgeBase(PrivateRetriever):
         """Close the SQLite connection."""
         with self._lock:
             self._conn.close()
+
+
+def build_internal_context_hint(settings: Any) -> str:
+    """Summarize active internal KB scope and uploaded documents for graph prompts."""
+    scope = getattr(settings, "search_scope", "web")
+    if scope not in ("internal", "hybrid"):
+        return ""
+    db_path = Path(str(getattr(settings, "knowledge_base_path", "") or ""))
+    if not db_path.is_file():
+        return (
+            f"\n\n[Internal Knowledge Base mode={scope}: database currently empty "
+            "(0 documents uploaded).]"
+        )
+    kb = EnterpriseKnowledgeBase(db_path)
+    try:
+        inventory = kb.format_inventory(
+            zones=getattr(settings, "knowledge_zones", None) or None,
+            owner_id=getattr(settings, "knowledge_owner_id", None),
+        )
+    finally:
+        kb.close()
+    return (
+        f"\n\n[Internal Knowledge Base mode={scope}]\n"
+        "Uploaded internal documents accessible to the agent:\n"
+        f"{inventory}\n"
+        "Note: When the user asks to summarize, analyze, or check whether information exists in "
+        "an uploaded document without exact keywords, do NOT ask for keywords; inspect the listed "
+        "document(s) directly using read_internal_document or internal_search."
+    )

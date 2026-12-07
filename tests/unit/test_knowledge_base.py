@@ -18,9 +18,15 @@ from pydantic import BaseModel
 
 from dra.agents.researcher import ResearcherFindings, run_researcher_task
 from dra.config import Settings
-from dra.providers.knowledge_base import EnterpriseKnowledgeBase, chunk_text, normalize_zone
+from dra.providers.knowledge_base import (
+    EnterpriseKnowledgeBase,
+    chunk_text,
+    is_overview_query,
+    normalize_zone,
+)
 from dra.providers.search import classify_domain
 from dra.state import Finding, ResearchBrief, ResearchTask
+from dra.tools.search import make_internal_read_tool, make_internal_search_tool
 
 
 def _build_minimal_pdf(text: str) -> bytes:
@@ -128,6 +134,9 @@ def test_normalize_zone_and_chunk_text() -> None:
     assert normalize_zone("Ressources Humaines / 2026") == "ressources-humaines-2026"
     assert normalize_zone("   ") == "general"
     assert normalize_zone("Financé & Audit!") == "finance-audit"
+    assert is_overview_query("Résume le document") is True
+    assert is_overview_query("De quoi parle ce PDF ?") is True
+    assert is_overview_query("plafond transport 2026") is False
 
     long_text = ("Mot clé confidentiel. " * 90).strip()
     chunks = chunk_text(long_text, chunk_size=300, overlap=50)
@@ -224,7 +233,39 @@ async def test_researcher_internal_scope_detaches_web_tools(tmp_path: Path) -> N
     finally:
         kb.close()
 
-    assert set(spy_model.seen_tool_names) == {"internal_search", "think"}
+    assert set(spy_model.seen_tool_names) == {
+        "internal_search",
+        "list_internal_documents",
+        "read_internal_document",
+        "think",
+    }
     assert isinstance(findings, list)
     assert any(s.url.startswith("kb://rh/") for s in sources.values())
     assert budget.tool_calls == 1
+
+
+async def test_internal_overview_fallback_and_direct_read(tmp_path: Path) -> None:
+    kb = EnterpriseKnowledgeBase(tmp_path / "kb_summary.sqlite")
+    try:
+        doc = kb.ingest_file(
+            "corsicef-corso.txt",
+            b"Module 1 : Securite informatique et protection des donnees clients.",
+            zone="formation",
+            owner_id="alice",
+        )
+        sink: dict[str, Any] = {}
+        search_tool = make_internal_search_tool(
+            kb, source_sink=sink, zones=["formation"], owner_id="alice"
+        )
+        # Asking to summarize without knowing keywords must still return opening chunks
+        summary_out = await search_tool.ainvoke({"query": "résume le document"})
+        assert "Securite informatique" in summary_out
+        assert len(sink) == 1
+
+        read_tool = make_internal_read_tool(
+            kb, source_sink=sink, zones=["formation"], owner_id="alice"
+        )
+        read_out = await read_tool.ainvoke({"doc_id_or_name": doc["doc_id"], "limit": 4})
+        assert "Module 1" in read_out
+    finally:
+        kb.close()

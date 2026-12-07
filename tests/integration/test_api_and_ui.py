@@ -367,6 +367,19 @@ async def test_api_kb_upload_zone_isolation_and_internal_stream(tmp_path: Path) 
         assert len(alice_search.json()["results"]) == 1
         assert "450 EUR" in alice_search.json()["results"][0]["snippet"]
 
+        alice_preview = await client.get(
+            f"/api/kb/documents/{doc_id}/preview",
+            headers={"Authorization": f"Bearer {tok_alice}"},
+        )
+        assert alice_preview.status_code == 200
+        assert len(alice_preview.json()["chunks"]) == 1
+
+        bob_preview = await client.get(
+            f"/api/kb/documents/{doc_id}/preview",
+            headers={"Authorization": f"Bearer {tok_bob}"},
+        )
+        assert bob_preview.status_code == 404
+
         bob_del = await client.delete(
             f"/api/kb/documents/{doc_id}",
             headers={"Authorization": f"Bearer {tok_bob}"},
@@ -387,7 +400,12 @@ async def test_api_kb_upload_zone_isolation_and_internal_stream(tmp_path: Path) 
         assert sse.status_code == 200
         assert '"event": "done"' in sse.text
         assert "kb://rh-2026/" in sse.text
-        assert set(model.seen_research_tools) == {"internal_search", "think"}
+        assert set(model.seen_research_tools) == {
+            "internal_search",
+            "list_internal_documents",
+            "read_internal_document",
+            "think",
+        }
 
         # Alice deletes her own document
         alice_del = await client.delete(
