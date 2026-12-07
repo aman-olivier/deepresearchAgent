@@ -442,23 +442,63 @@
     }
 
     .sequence-bar {
-      padding: 1rem 0;
+      padding: 0.45rem 0;
       border-bottom: 1px solid var(--rule);
     }
-    .sequence-meta {
+    .reasoning-toggle {
+      width: 100%;
       display: flex;
-      flex-wrap: wrap;
+      align-items: center;
       justify-content: space-between;
+      gap: 0.75rem;
+      padding: 0.35rem 0.2rem;
+      text-align: left;
+      font-size: 0.84rem;
+      color: var(--ink-secondary);
+      border-radius: 6px;
+      transition: background 0.14s ease, color 0.14s ease;
+    }
+    .reasoning-toggle:hover {
+      background: var(--bg);
+      color: var(--ink);
+    }
+    .reasoning-toggle-left {
+      display: inline-flex;
       align-items: center;
       gap: 0.5rem;
-      font-size: 0.83rem;
-      color: var(--ink-secondary);
+      min-width: 0;
+      font-weight: 600;
+    }
+    .reasoning-plus {
+      width: 22px;
+      height: 22px;
+      border-radius: 5px;
+      border: 1px solid var(--rule-strong);
+      background: var(--bg);
+      color: var(--accent);
+      display: inline-grid;
+      place-items: center;
+      font-size: 0.92rem;
+      font-weight: 700;
+      line-height: 1;
+      flex-shrink: 0;
+    }
+    .reasoning-summary {
+      font-size: 0.78rem;
+      font-weight: 400;
+      color: var(--ink-dim);
+      white-space: nowrap;
+      overflow: hidden;
+      text-overflow: ellipsis;
+    }
+    .reasoning-body {
+      padding: 0.45rem 0 0.55rem;
     }
     .sequence-track {
       display: grid;
       grid-template-columns: repeat(8, minmax(0, 1fr));
       gap: 0.45rem;
-      margin-top: 0.7rem;
+      margin-top: 0.35rem;
     }
     .seq-step {
       padding: 0.38rem 0.15rem;
@@ -541,7 +581,8 @@
       font-size: 1.03rem;
       line-height: 1.78;
       color: var(--ink);
-      max-width: 68ch;
+      max-width: 100%;
+      width: 100%;
       min-width: 0;
       overflow-wrap: anywhere;
       word-break: break-word;
@@ -866,6 +907,60 @@
       gap: 0.75rem;
     }
 
+    /* Docked Bottom Composer & Multi-Turn Feed */
+    .composer-dock {
+      flex-shrink: 0;
+      border-top: 1px solid var(--rule);
+      background: var(--surface);
+      padding: 0.75rem 1.75rem 0.9rem;
+    }
+    .composer-dock-inner {
+      max-width: 780px;
+      width: 100%;
+      margin: 0 auto;
+    }
+    .query-workshop.is-docked {
+      padding: 0.65rem 0.9rem 0.6rem;
+    }
+    .query-workshop.is-docked textarea {
+      min-height: 42px;
+      max-height: 140px;
+      font-size: 0.96rem;
+    }
+    .query-workshop.is-docked .workshop-controls {
+      margin-top: 0.5rem;
+      padding-top: 0.5rem;
+    }
+    .past-turn {
+      padding-bottom: 1.75rem;
+      margin-bottom: 1.75rem;
+      border-bottom: 1px solid var(--rule);
+    }
+    .past-turn-q {
+      font-family: var(--font-serif);
+      font-size: 1.24rem;
+      line-height: 1.32;
+      margin: 0 0 0.6rem;
+    }
+    .past-reasoning {
+      margin-bottom: 0.85rem;
+      border-bottom: 1px solid var(--rule);
+      padding-bottom: 0.45rem;
+    }
+    .past-reasoning summary {
+      cursor: pointer;
+      list-style: none;
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      font-size: 0.82rem;
+      font-weight: 600;
+      color: var(--ink-secondary);
+      padding: 0.25rem 0;
+    }
+    .past-reasoning summary::-webkit-details-marker { display: none; }
+    .past-reasoning-body { padding-top: 0.45rem; }
+
     .hidden { display: none !important; }
 
     @media (max-width: 1120px) {
@@ -901,6 +996,8 @@
       .mobile-only { display: inline-flex !important; }
       .sequence-track { grid-template-columns: repeat(4, minmax(0, 1fr)); }
       .prompt-row { grid-template-columns: 1fr; gap: 0.25rem; }
+      .sheet-scroll { padding: 1.3rem 1rem 2.5rem; }
+      .composer-dock { padding: 0.6rem 1rem 0.75rem; }
     }
     @media (prefers-reduced-motion: reduce) {
       *, *::before, *::after { transition: none !important; animation: none !important; }
@@ -979,48 +1076,50 @@
             </p>
           </section>
 
-          <!-- Query Workshop -->
-          <section class="query-workshop" id="composer-box">
-            <textarea
-              id="question"
-              rows="3"
-              maxlength="2000"
-              placeholder="Décrivez votre question de recherche (ex. Comparez DuckDB et Polars sur des datasets locaux en 2025-2026)..."
-            ></textarea>
-            <div class="workshop-controls">
-              <div class="controls-cluster">
-                <div class="depth-switch" role="group" aria-label="Profondeur">
-                  <button type="button" class="depth-opt active" data-depth="fast" onclick="setDepth('fast')">Rapide</button>
-                  <button type="button" class="depth-opt" data-depth="balanced" onclick="setDepth('balanced')">Équilibré</button>
-                  <button type="button" class="depth-opt" data-depth="deep" onclick="setDepth('deep')">Approfondi</button>
+          <!-- Query Workshop (docked to bottom once conversation begins) -->
+          <div id="composer-home-slot">
+            <section class="query-workshop" id="composer-box">
+              <textarea
+                id="question"
+                rows="3"
+                maxlength="2000"
+                placeholder="Décrivez votre question de recherche (ex. Comparez DuckDB et Polars sur des datasets locaux en 2025-2026)..."
+              ></textarea>
+              <div class="workshop-controls">
+                <div class="controls-cluster">
+                  <div class="depth-switch" role="group" aria-label="Profondeur">
+                    <button type="button" class="depth-opt active" data-depth="fast" onclick="setDepth('fast')">Rapide</button>
+                    <button type="button" class="depth-opt" data-depth="balanced" onclick="setDepth('balanced')">Équilibré</button>
+                    <button type="button" class="depth-opt" data-depth="deep" onclick="setDepth('deep')">Approfondi</button>
+                  </div>
+                  <select id="search-scope" class="engine-select" aria-label="Source documentaire" onchange="onScopeChange()">
+                    <option value="web">Web uniquement</option>
+                    <option value="hybrid">Hybride (Interne + Web)</option>
+                    <option value="internal">Base interne (0 Web)</option>
+                  </select>
+                  <select id="kb-zone-filter" class="engine-select hidden" aria-label="Zone interne">
+                    <option value="">Toutes les zones</option>
+                  </select>
+                  <select id="search-engine" class="engine-select" aria-label="Moteur de recherche">
+                    <option value="tavily">Auto (Tavily puis DuckDuckGo)</option>
+                    <option value="duckduckgo">DuckDuckGo (0 crédit)</option>
+                    <option value="arxiv">arXiv (Académique)</option>
+                  </select>
+                  <label class="check-opt">
+                    <input type="checkbox" id="hitl" />
+                    Vérifier le plan avant de chercher
+                  </label>
+                  <label class="check-opt">
+                    <input type="checkbox" id="clarify-toggle" checked />
+                    Préciser si ambigu
+                  </label>
                 </div>
-                <select id="search-scope" class="engine-select" aria-label="Source documentaire" onchange="onScopeChange()">
-                  <option value="web">Web uniquement</option>
-                  <option value="hybrid">Hybride (Interne + Web)</option>
-                  <option value="internal">Base interne (0 Web)</option>
-                </select>
-                <select id="kb-zone-filter" class="engine-select hidden" aria-label="Zone interne">
-                  <option value="">Toutes les zones</option>
-                </select>
-                <select id="search-engine" class="engine-select" aria-label="Moteur de recherche">
-                  <option value="tavily">Auto (Tavily puis DuckDuckGo)</option>
-                  <option value="duckduckgo">DuckDuckGo (0 crédit)</option>
-                  <option value="arxiv">arXiv (Académique)</option>
-                </select>
-                <label class="check-opt">
-                  <input type="checkbox" id="hitl" />
-                  Vérifier le plan avant de chercher
-                </label>
-                <label class="check-opt">
-                  <input type="checkbox" id="clarify-toggle" checked />
-                  Préciser si ambigu
-                </label>
+                <button type="button" class="primary-btn" id="send-btn" onclick="startRun()">
+                  Lancer l'enquête
+                </button>
               </div>
-              <button type="button" class="primary-btn" id="send-btn" onclick="startRun()">
-                Lancer l'enquête
-              </button>
-            </div>
-          </section>
+            </section>
+          </div>
 
           <!-- Sample Inquiries -->
           <section class="prompts-table" id="starters-grid">
@@ -1041,6 +1140,9 @@
               <span class="prompt-line">Solid-state EV batteries: technical breakthroughs and commercialization timelines</span>
             </button>
           </section>
+
+          <!-- Completed Turns Feed -->
+          <div id="conversation-turns"></div>
 
           <!-- Active Question Banner -->
           <section class="enquiry-head hidden" id="active-question-card">
@@ -1066,30 +1168,43 @@
             </div>
           </section>
 
-          <!-- Sequential Stepper -->
+          <!-- Sequential Stepper & Reasoning (Collapsed dropdown by default) -->
           <section class="sequence-bar hidden" id="status-box">
-            <div class="sequence-meta">
-              <span>Avancement de l'enquête</span>
+            <button
+              type="button"
+              class="reasoning-toggle"
+              id="reasoning-toggle-btn"
+              onclick="toggleReasoning()"
+              aria-expanded="false"
+              aria-controls="reasoning-body"
+            >
+              <span class="reasoning-toggle-left">
+                <span class="reasoning-plus" id="reasoning-toggle-icon" aria-hidden="true">+</span>
+                <span>Raisonnement et planification</span>
+                <span class="reasoning-summary" id="reasoning-summary"></span>
+              </span>
               <span class="status-tag running" id="phase-status">Initialisation...</span>
+            </button>
+            <div class="reasoning-body hidden" id="reasoning-body">
+              <div class="sequence-track" id="stepper">
+                <div class="seq-step" data-step="clarify">1. Précision</div>
+                <div class="seq-step" data-step="brief">2. Cadrage</div>
+                <div class="seq-step" data-step="plan">3. Plan</div>
+                <div class="seq-step" data-step="research_wave">4. Collecte</div>
+                <div class="seq-step" data-step="assess_gaps">5. Lacunes</div>
+                <div class="seq-step" data-step="write">6. Rédaction</div>
+                <div class="seq-step" data-step="verify" title="7. Vérification">7. Audit</div>
+                <div class="seq-step" data-step="finalize">8. Dossier</div>
+              </div>
+              <div class="metrics-line">
+                <span>Sources : <strong id="m-sources">0</strong></span>
+                <span>Éléments extraits : <strong id="m-findings">0</strong></span>
+                <span>Appels outils : <strong id="m-tools">0</strong></span>
+                <span>Coût LLM estimé : <strong id="m-cost">$0.0000</strong></span>
+                <span class="hidden" id="m-verify-wrap">Vérifié : <strong id="m-verify">-</strong></span>
+              </div>
+              <div class="brief-preview hidden" id="live-plan-box"></div>
             </div>
-            <div class="sequence-track" id="stepper">
-              <div class="seq-step" data-step="clarify">1. Précision</div>
-              <div class="seq-step" data-step="brief">2. Cadrage</div>
-              <div class="seq-step" data-step="plan">3. Plan</div>
-              <div class="seq-step" data-step="research_wave">4. Collecte</div>
-              <div class="seq-step" data-step="assess_gaps">5. Lacunes</div>
-              <div class="seq-step" data-step="write">6. Rédaction</div>
-              <div class="seq-step" data-step="verify" title="7. Vérification">7. Audit</div>
-              <div class="seq-step" data-step="finalize">8. Dossier</div>
-            </div>
-            <div class="metrics-line">
-              <span>Sources : <strong id="m-sources">0</strong></span>
-              <span>Éléments extraits : <strong id="m-findings">0</strong></span>
-              <span>Appels outils : <strong id="m-tools">0</strong></span>
-              <span>Coût LLM estimé : <strong id="m-cost">$0.0000</strong></span>
-              <span class="hidden" id="m-verify-wrap">Vérifié : <strong id="m-verify">-</strong></span>
-            </div>
-            <div class="brief-preview hidden" id="live-plan-box"></div>
           </section>
 
           <!-- Clarification Prompt -->
@@ -1161,6 +1276,9 @@
             </div>
           </article>
         </div>
+      </div>
+      <div class="composer-dock hidden" id="stage-composer-dock">
+        <div class="composer-dock-inner" id="composer-dock-slot"></div>
       </div>
     </main>
 
@@ -1501,19 +1619,12 @@
 
     function prepareInternalQuestion() {
       activateInternalMode("");
-      if (!document.getElementById("composer-box").classList.contains("hidden")) {
-        const ta = document.getElementById("question");
-        if (!ta.value.trim()) {
-          ta.value = "Dans mes documents internes, est-il question de ";
-        }
-        ta.focus();
-      } else {
-        resetSession();
-        activateInternalMode("");
-        const ta = document.getElementById("question");
-        ta.value = "Dans mes documents internes, ";
-        ta.focus();
+      const ta = document.getElementById("question");
+      if (!ta.value.trim()) {
+        ta.value = "Dans mes documents internes, est-il question de ";
       }
+      ta.focus();
+      ta.setSelectionRange(ta.value.length, ta.value.length);
     }
 
     async function previewKnowledgeDoc(docId) {
@@ -1634,8 +1745,9 @@
       currentSources = [];
       totalFindings = 0;
 
+      document.getElementById("conversation-turns").innerHTML = "";
       document.getElementById("hero-section").classList.remove("hidden");
-      document.getElementById("composer-box").classList.remove("hidden");
+      dockComposerHome();
       document.getElementById("starters-grid").classList.remove("hidden");
       document.getElementById("active-question-card").classList.add("hidden");
       document.getElementById("status-box").classList.add("hidden");
@@ -1646,13 +1758,114 @@
       document.getElementById("timer-badge").classList.add("hidden");
       document.getElementById("run-status-badge").classList.add("hidden");
       document.getElementById("topbar-title").textContent = "Atelier de recherche";
-      document.getElementById("send-btn").disabled = false;
+      setComposerBusy(false);
+      setReasoningOpen(false);
+      document.getElementById("reasoning-summary").textContent = "";
       resetStreamingDraft();
       closeInlineEdit();
       resetFeedbackUI();
       renderSources([]);
       document.getElementById("audit-pane").innerHTML = '<div class="empty-state">Le cadrage et le bilan de vérification s\'afficheront ici.</div>';
       document.getElementById("question").focus();
+    }
+
+    function setReasoningOpen(open) {
+      const body = document.getElementById("reasoning-body");
+      const btn = document.getElementById("reasoning-toggle-btn");
+      const icon = document.getElementById("reasoning-toggle-icon");
+      if (!body || !btn || !icon) return;
+      body.classList.toggle("hidden", !open);
+      btn.setAttribute("aria-expanded", open ? "true" : "false");
+      icon.textContent = open ? "−" : "+";
+    }
+
+    function toggleReasoning() {
+      const body = document.getElementById("reasoning-body");
+      if (!body) return;
+      setReasoningOpen(body.classList.contains("hidden"));
+    }
+
+    function updateReasoningSummary() {
+      const el = document.getElementById("reasoning-summary");
+      if (!el) return;
+      const srcCount = currentSources.length;
+      el.textContent = srcCount ? `· ${srcCount} source${srcCount > 1 ? "s" : ""}` : "";
+    }
+
+    function setComposerBusy(busy) {
+      const btn = document.getElementById("send-btn");
+      if (!btn) return;
+      btn.disabled = busy;
+      btn.textContent = busy ? "En cours..." : "Lancer l'enquête";
+    }
+
+    function dockComposerBottom() {
+      const box = document.getElementById("composer-box");
+      const dock = document.getElementById("stage-composer-dock");
+      const dockSlot = document.getElementById("composer-dock-slot");
+      const ta = document.getElementById("question");
+      if (dockSlot && box && box.parentElement !== dockSlot) {
+        dockSlot.appendChild(box);
+      }
+      box?.classList.remove("hidden");
+      box?.classList.add("is-docked");
+      dock?.classList.remove("hidden");
+      if (ta) {
+        ta.rows = 2;
+        ta.placeholder = "Poser une nouvelle question ou approfondir un point...";
+      }
+    }
+
+    function dockComposerHome() {
+      const box = document.getElementById("composer-box");
+      const dock = document.getElementById("stage-composer-dock");
+      const homeSlot = document.getElementById("composer-home-slot");
+      const ta = document.getElementById("question");
+      if (homeSlot && box && box.parentElement !== homeSlot) {
+        homeSlot.appendChild(box);
+      }
+      box?.classList.remove("hidden", "is-docked");
+      dock?.classList.add("hidden");
+      if (ta) {
+        ta.rows = 3;
+        ta.placeholder = "Décrivez votre question de recherche (ex. Comparez DuckDB et Polars sur des datasets locaux en 2025-2026)...";
+      }
+    }
+
+    function scrollCanvasToBottom() {
+      const canvas = document.getElementById("scroll-canvas");
+      if (canvas) canvas.scrollTop = canvas.scrollHeight;
+    }
+
+    function archiveCurrentTurn() {
+      const card = document.getElementById("active-question-card");
+      if (!card || card.classList.contains("hidden")) return;
+      const qText = (document.getElementById("active-question-text").textContent || "").trim();
+      const reportBox = document.getElementById("report-box");
+      const reportHtml = reportBox && !reportBox.classList.contains("hidden")
+        ? document.getElementById("report-content").innerHTML
+        : "";
+      if (!qText && !reportHtml) return;
+
+      const phaseHtml = (document.getElementById("phase-status")?.outerHTML || "").replace(
+        /\s+id="[^"]*"/g,
+        ""
+      );
+      const reasoningHtml = (document.getElementById("reasoning-body")?.innerHTML || "").replace(
+        /\s+id="[^"]*"/g,
+        ""
+      );
+      const turn = document.createElement("section");
+      turn.className = "past-turn";
+      turn.innerHTML = `
+        <h2 class="past-turn-q">${escapeHtml(qText)}</h2>
+        <details class="past-reasoning">
+          <summary><span>+ Raisonnement et planification</span>${phaseHtml}</summary>
+          <div class="past-reasoning-body">${reasoningHtml}</div>
+        </details>
+        ${reportHtml ? `<div class="sheet-prose">${reportHtml}</div>` : ""}
+      `;
+      document.getElementById("conversation-turns").appendChild(turn);
     }
 
     function stopStream() {
@@ -1746,22 +1959,31 @@
       const edited = (document.getElementById("inline-edit-input").value || "").trim();
       if (!edited) return;
       closeInlineEdit();
-      startRun(edited, false);
+      startRun(edited, false, true);
     }
 
-    function startRun(overridePrompt = null, reuseThread = false) {
+    function startRun(overridePrompt = null, reuseThread = false, replaceCurrent = false) {
       closeInlineEdit();
-      const rawInput = overridePrompt !== null ? overridePrompt : document.getElementById("question").value;
+      const qInput = document.getElementById("question");
+      const rawInput = overridePrompt !== null ? overridePrompt : qInput.value;
       const q = rawInput.trim();
       if (!q) return;
 
       stopStream();
+      if (!reuseThread && !replaceCurrent) {
+        archiveCurrentTurn();
+      }
       if (!reuseThread) {
         currentThreadId = crypto.randomUUID();
         currentQuestion = q;
+        currentMarkdown = "";
         totalFindings = 0;
         currentSources = [];
         renderSources([]);
+      }
+      if (overridePrompt === null && qInput) {
+        qInput.value = "";
+        qInput.style.height = "auto";
       }
 
       const hitl = document.getElementById("hitl").checked;
@@ -1771,13 +1993,15 @@
       const kbZone = document.getElementById("kb-zone-filter").value;
 
       document.getElementById("hero-section").classList.add("hidden");
-      document.getElementById("composer-box").classList.add("hidden");
       document.getElementById("starters-grid").classList.add("hidden");
+      dockComposerBottom();
+      setComposerBusy(true);
       document.getElementById("active-question-card").classList.remove("hidden");
       document.getElementById("active-question-text").textContent = currentQuestion;
       document.getElementById("topbar-title").textContent = currentQuestion;
 
       document.getElementById("status-box").classList.remove("hidden");
+      setReasoningOpen(false);
       document.getElementById("clarify-box").classList.add("hidden");
       document.getElementById("plan-box").classList.add("hidden");
       document.getElementById("error-box").classList.add("hidden");
@@ -1791,6 +2015,7 @@
       if (!reuseThread) resetStepper();
       resetStreamingDraft();
       startTimer();
+      scrollCanvasToBottom();
 
       const params = new URLSearchParams({
         question: q,
@@ -1854,6 +2079,7 @@
       if (!delta) return;
       if (!streamedMarkdown) {
         markStep("write");
+        setReasoningOpen(false);
         const statusTag = document.getElementById("phase-status");
         statusTag.textContent = "Rédaction en direct...";
         statusTag.className = "status-tag running";
@@ -1890,6 +2116,7 @@
           (a, b) => (b.reliability_score - a.reliability_score) || a.source_id.localeCompare(b.source_id)
         );
         renderSources(currentSources);
+        updateReasoningSummary();
       }
       if (typeof msg.findings_added === "number") {
         totalFindings += msg.findings_added;
@@ -1934,6 +2161,7 @@
     }
 
     function showError(message) {
+      setComposerBusy(false);
       const badge = document.getElementById("run-status-badge");
       badge.className = "status-tag err";
       badge.textContent = "Échec";
@@ -1953,6 +2181,7 @@
       }
 
       if (data.status === "awaiting_plan_approval") {
+        setComposerBusy(false);
         badge.className = "status-tag warn";
         badge.textContent = "Plan à valider";
         document.getElementById("phase-status").textContent = "En attente de validation";
@@ -1972,6 +2201,7 @@
       }
 
       if (data.status === "clarification_needed") {
+        setComposerBusy(false);
         badge.className = "status-tag warn";
         badge.textContent = "Précision attendue";
         document.getElementById("phase-status").textContent = "Question de clarification";
@@ -1982,6 +2212,9 @@
         return;
       }
 
+      setComposerBusy(false);
+      setReasoningOpen(false);
+      dockComposerBottom();
       markAllStepsDone();
       badge.className = "status-tag done";
       badge.textContent = "Terminé";
@@ -2230,17 +2463,20 @@
       currentThreadId = item.thread_id;
       currentRunId = item.run_id;
       currentQuestion = item.question;
+      document.getElementById("conversation-turns").innerHTML = "";
       document.getElementById("hero-section").classList.add("hidden");
-      document.getElementById("composer-box").classList.add("hidden");
       document.getElementById("starters-grid").classList.add("hidden");
+      dockComposerBottom();
       document.getElementById("active-question-card").classList.remove("hidden");
       document.getElementById("active-question-text").textContent = item.question;
       document.getElementById("topbar-title").textContent = item.title || item.question;
       document.getElementById("status-box").classList.remove("hidden");
+      setReasoningOpen(false);
       document.getElementById("error-box").classList.add("hidden");
       closeInlineEdit();
       resetFeedbackUI();
       renderResult(item.payload, true);
+      updateReasoningSummary();
       renderHistory();
     }
 

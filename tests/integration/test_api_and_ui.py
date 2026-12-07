@@ -314,6 +314,10 @@ async def test_api_kb_upload_zone_isolation_and_internal_stream(tmp_path: Path) 
         assert "tab-kb-btn" in ui_resp.text
         assert "search-scope" in ui_resp.text
         assert "uploadKnowledgeFiles" in ui_resp.text
+        assert "reasoning-toggle-btn" in ui_resp.text
+        assert "stage-composer-dock" in ui_resp.text
+        assert "conversation-turns" in ui_resp.text
+        assert "max-width: 100%;" in ui_resp.text
 
         # Unsupported extension rejected cleanly
         bad_up = await client.post(
