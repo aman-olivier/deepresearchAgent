@@ -22,6 +22,7 @@ dependencies = [
     "pypdf>=7.3.0",
     "python-dotenv>=1.2.4",
     "python-multipart>=0.0.34",
+    "reportlab>=5.1.3",
     "structlog>=24.1.0,<26",
     "tavily-python>=0.8.5",
 ]

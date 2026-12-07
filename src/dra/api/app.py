@@ -636,7 +636,17 @@ def create_app(
             return JSONResponse({"error": "Report not found for thread"}, status_code=404)
         md = str(payload["report_markdown"])
         if fmt == "pdf":
-            pdf_bytes = export_markdown_to_pdf_bytes(md, title=f"Report {thread_id}")
+            brief = payload.get("brief") if isinstance(payload.get("brief"), dict) else None
+            doc_title = (brief or {}).get("title") or f"Rapport {thread_id[:8]}"
+            pdf_bytes = export_markdown_to_pdf_bytes(
+                md,
+                title=str(doc_title),
+                sources=payload.get("sources"),
+                verification=payload.get("verification"),
+                budget=payload.get("budget"),
+                brief=brief,
+                plan=payload.get("plan"),
+            )
             return Response(
                 pdf_bytes,
                 media_type="application/pdf",
@@ -646,6 +656,31 @@ def create_app(
             md,
             media_type="text/markdown; charset=utf-8",
             headers={"Content-Disposition": f'attachment; filename="report-{thread_id}.md"'},
+        )
+
+    async def export_payload_pdf(request: Request) -> Response:
+        ident, err = _authorize(request)
+        if err is not None or ident is None:
+            return err or JSONResponse({"error": "Unauthorized"}, status_code=401)
+        body = await request.json()
+        md = str(body.get("report_markdown") or "").strip()
+        if not md:
+            return JSONResponse({"error": "Missing report_markdown"}, status_code=400)
+        brief = body.get("brief") if isinstance(body.get("brief"), dict) else None
+        doc_title = str(body.get("title") or (brief or {}).get("title") or "Deep Research Report")
+        pdf_bytes = export_markdown_to_pdf_bytes(
+            md,
+            title=doc_title,
+            sources=body.get("sources"),
+            verification=body.get("verification"),
+            budget=body.get("budget"),
+            brief=brief,
+            plan=body.get("plan"),
+        )
+        return Response(
+            pdf_bytes,
+            media_type="application/pdf",
+            headers={"Content-Disposition": 'attachment; filename="rapport-recherche.pdf"'},
         )
 
     async def feedback(request: Request) -> JSONResponse:
@@ -803,6 +838,7 @@ def create_app(
         Route("/api/runs/{thread_id}/resume/stream", resume_stream, methods=["GET"]),
         Route("/api/runs/{thread_id}/resume", resume_run, methods=["POST"]),
         Route("/api/runs/{thread_id}/export", export_run, methods=["GET"]),
+        Route("/api/export", export_payload_pdf, methods=["POST"]),
         Route("/api/feedback", feedback, methods=["POST"]),
     ]
     return Starlette(

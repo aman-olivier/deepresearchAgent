@@ -106,6 +106,16 @@ async def test_api_ui_sse_hitl_export_and_feedback(tmp_path: Path) -> None:
         assert pdf_resp.status_code == 200
         assert pdf_resp.content.startswith(b"%PDF-1.4")
 
+        post_pdf = await client.post(
+            "/api/export",
+            json={
+                "report_markdown": "# Titre\n\nTexte avec référence [1].",
+                "sources": [{"url": "https://duckdb.org/docs", "title": "DuckDB"}],
+            },
+        )
+        assert post_pdf.status_code == 200
+        assert post_pdf.content.startswith(b"%PDF-1.4")
+
     # Test feedback helper with mocked LangSmith client
     recorded: list[dict[str, Any]] = []
 

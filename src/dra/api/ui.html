@@ -1339,6 +1339,7 @@
     let streamedMarkdown = "";
     let streamRenderTimer = null;
     let currentSources = [];
+    let currentPayload = null;
     let activeEventSource = null;
     let timerInterval = null;
     let runStartedAt = 0;
@@ -1706,6 +1707,7 @@
       currentQuestion = "";
       currentMarkdown = "";
       currentSources = [];
+      currentPayload = null;
       totalFindings = 0;
 
       document.getElementById("conversation-turns").innerHTML = "";
@@ -2189,6 +2191,7 @@
 
       currentMarkdown = data.report_markdown || "";
       currentSources = Array.isArray(data.sources) ? data.sources : currentSources;
+      currentPayload = data;
       renderSources(currentSources);
       renderAudit(data);
 
@@ -2334,17 +2337,46 @@
       });
     }
 
-    function exportReport(fmt) {
-      if (!currentThreadId) return;
+    async function exportReport(fmt) {
+      if (!currentThreadId && !currentMarkdown) return;
       if (fmt === "md" && currentMarkdown) {
         const blob = new Blob([currentMarkdown], { type: "text/markdown;charset=utf-8" });
         const a = document.createElement("a");
         a.href = URL.createObjectURL(blob);
-        a.download = `rapport-${currentThreadId.slice(0, 8)}.md`;
+        a.download = `rapport-${(currentThreadId || "dossier").slice(0, 8)}.md`;
         a.click();
         return;
       }
-      window.open(`/api/runs/${currentThreadId}/export?format=${fmt}`, "_blank");
+      if (fmt === "pdf" && currentMarkdown) {
+        try {
+          const res = await fetch("/api/export", {
+            method: "POST",
+            headers: { "Content-Type": "application/json" },
+            body: JSON.stringify({
+              report_markdown: currentMarkdown,
+              title: (currentPayload && currentPayload.brief && currentPayload.brief.title) || currentQuestion || "Rapport de recherche",
+              sources: currentSources,
+              verification: currentPayload ? currentPayload.verification : null,
+              budget: currentPayload ? currentPayload.budget : null,
+              brief: currentPayload ? currentPayload.brief : null,
+              plan: currentPayload ? currentPayload.plan : null,
+            }),
+          });
+          if (res.ok) {
+            const blob = await res.blob();
+            const a = document.createElement("a");
+            a.href = URL.createObjectURL(blob);
+            a.download = `rapport-${(currentThreadId || "dossier").slice(0, 8)}.pdf`;
+            a.click();
+            return;
+          }
+        } catch {
+          // Fall back to GET download
+        }
+      }
+      if (currentThreadId) {
+        window.open(`/api/runs/${currentThreadId}/export?format=${fmt}`, "_blank");
+      }
     }
 
     function resetFeedbackUI() {
