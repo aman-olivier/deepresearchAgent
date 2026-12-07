@@ -15,13 +15,15 @@ from dra.config import Settings
 from dra.middleware.stack import build_researcher_middleware
 from dra.observability.logging import get_logger
 from dra.prompts import load_prompt
+from dra.providers.knowledge_base import EnterpriseKnowledgeBase
 from dra.providers.models import get_chat_model, invoke_structured
-from dra.providers.search import SearchProvider
+from dra.providers.search import PrivateRetriever, SearchProvider
 from dra.state import BudgetState, Finding, ResearchBrief, ResearchTask, Source
 from dra.tools.fetch import make_fetch_page_tool
 from dra.tools.search import (
     build_search_provider,
     make_academic_search_tool,
+    make_internal_search_tool,
     make_web_search_tool,
 )
 from dra.tools.think import think_tool
@@ -51,6 +53,7 @@ async def run_researcher_task(
     config: RunnableConfig | None = None,
     search_provider: SearchProvider | None = None,
     academic_provider: SearchProvider | None = None,
+    private_retriever: PrivateRetriever | None = None,
     researcher_model: BaseChatModel | None = None,
     compressor_model: BaseChatModel | None = None,
     deadline_epoch: float | None = None,
@@ -60,20 +63,40 @@ async def run_researcher_task(
     logger = get_logger("dra.agents.researcher", task_id=task.task_id)
     source_sink: dict[str, Source] = {}
 
-    provider = search_provider or build_search_provider(settings)
-    tools = [
-        make_web_search_tool(
-            provider, source_sink=source_sink, default_max_results=settings.search_max_results
-        ),
-        make_fetch_page_tool(settings=settings),
-        think_tool,
-    ]
-    if task.preferred_sources in ("academic", "both"):
-        tools.append(
-            make_academic_search_tool(
-                source_sink=source_sink,
-                provider=academic_provider or (search_provider if researcher_model else None),
+    tools: list[Any] = [think_tool]
+    if settings.search_scope != "internal":
+        provider = search_provider or build_search_provider(settings)
+        tools.insert(
+            0,
+            make_web_search_tool(
+                provider, source_sink=source_sink, default_max_results=settings.search_max_results
+            ),
+        )
+        tools.insert(1, make_fetch_page_tool(settings=settings))
+        if task.preferred_sources in ("academic", "both"):
+            tools.append(
+                make_academic_search_tool(
+                    source_sink=source_sink,
+                    provider=academic_provider or (search_provider if researcher_model else None),
+                )
             )
+
+    owned_kb: EnterpriseKnowledgeBase | None = None
+    if settings.search_scope in ("internal", "hybrid") or private_retriever is not None:
+        if private_retriever is not None:
+            active_retriever: PrivateRetriever = private_retriever
+        else:
+            owned_kb = EnterpriseKnowledgeBase(settings.knowledge_base_path)
+            active_retriever = owned_kb
+        tools.insert(
+            0,
+            make_internal_search_tool(
+                active_retriever,
+                source_sink=source_sink,
+                default_top_k=settings.search_max_results,
+                zones=settings.knowledge_zones or None,
+                owner_id=settings.knowledge_owner_id,
+            ),
         )
 
     today = datetime.now(UTC).strftime("%Y-%m-%d")
@@ -101,17 +124,33 @@ async def run_researcher_task(
         name=f"researcher-{task.task_id}",
     )
 
+    scope_hint = (
+        "INTERNAL-ONLY MODE: External web search is disabled. Use ONLY `internal_search` "
+        "on the private enterprise knowledge base.\n"
+        if settings.search_scope == "internal"
+        else (
+            "HYBRID MODE: Query BOTH `internal_search` (private enterprise documents) and "
+            "`web_search` (public web).\n"
+            if settings.search_scope == "hybrid"
+            else ""
+        )
+    )
     user_prompt = (
         f"Research objective: {brief.core_question}\n"
         f"Your assigned sub-topic ({task.task_id}): {task.topic}\n"
         f"Suggested initial queries: {', '.join(task.queries) or task.topic}\n"
+        f"{scope_hint}"
         "Gather verifiable evidence and cite exact source_id values."
     )
 
-    result = await agent.ainvoke(
-        {"messages": [HumanMessage(content=user_prompt)]},
-        config=config,
-    )
+    try:
+        result = await agent.ainvoke(
+            {"messages": [HumanMessage(content=user_prompt)]},
+            config=config,
+        )
+    finally:
+        if owned_kb is not None:
+            owned_kb.close()
     messages: list[BaseMessage] = list(result.get("messages", []))
     raw_notes = ""
     for msg in reversed(messages):

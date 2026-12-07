@@ -16,8 +16,9 @@ from dra.agents.researcher import run_researcher_task
 from dra.config import Settings
 from dra.observability.logging import get_logger
 from dra.prompts import load_prompt
+from dra.providers.knowledge_base import EnterpriseKnowledgeBase
 from dra.providers.models import get_chat_model, invoke_structured
-from dra.providers.search import SearchProvider
+from dra.providers.search import PrivateRetriever, SearchProvider
 from dra.state import (
     BudgetState,
     Finding,
@@ -84,6 +85,7 @@ async def research_wave_node(
     config: RunnableConfig,
     *,
     search_provider: SearchProvider | None = None,
+    private_retriever: PrivateRetriever | None = None,
     researcher_model: BaseChatModel | None = None,
     compressor_model: BaseChatModel | None = None,
 ) -> dict[str, Any]:
@@ -111,10 +113,16 @@ async def research_wave_node(
     remaining_searches = max(0, settings.max_web_searches_per_run - budget.web_searches_used)
     owned_provider = (
         build_search_provider(settings, max_searches=remaining_searches)
-        if search_provider is None
+        if search_provider is None and settings.search_scope != "internal"
         else None
     )
     active_provider = search_provider or owned_provider
+    owned_kb = (
+        EnterpriseKnowledgeBase(settings.knowledge_base_path)
+        if private_retriever is None and settings.search_scope in ("internal", "hybrid")
+        else None
+    )
+    active_retriever = private_retriever or owned_kb
 
     async def _bounded_run(
         task: ResearchTask,
@@ -126,6 +134,7 @@ async def research_wave_node(
                 settings=settings,
                 config=config,
                 search_provider=active_provider,
+                private_retriever=active_retriever,
                 researcher_model=researcher_model,
                 compressor_model=compressor_model,
                 deadline_epoch=deadline,
@@ -137,6 +146,8 @@ async def research_wave_node(
     finally:
         if owned_provider is not None:
             close_search_provider(owned_provider)
+        if owned_kb is not None:
+            owned_kb.close()
 
     all_findings: list[Finding] = []
     merged_sources: dict[str, Source] = {}
@@ -247,6 +258,7 @@ async def assess_gaps_node(
 def make_research_wave_node(
     *,
     search_provider: SearchProvider | None = None,
+    private_retriever: PrivateRetriever | None = None,
     researcher_model: BaseChatModel | None = None,
     compressor_model: BaseChatModel | None = None,
 ) -> Any:
@@ -257,6 +269,7 @@ def make_research_wave_node(
             state,
             config,
             search_provider=search_provider,
+            private_retriever=private_retriever,
             researcher_model=researcher_model,
             compressor_model=compressor_model,
         )

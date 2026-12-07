@@ -692,21 +692,91 @@
     }
     .thumb-btn.lit svg { fill: currentColor; }
 
-    /* Right Marginalia (Sources & Verification) */
+    /* Right Marginalia (Sources, Internal KB & Verification) */
     .marginalia-tabs {
       display: grid;
-      grid-template-columns: 1fr 1fr;
+      grid-template-columns: repeat(3, minmax(0, 1fr));
       border-bottom: 1px solid var(--rule);
       background: var(--surface);
     }
     .marg-tab {
-      padding: 0.72rem 0.6rem;
-      font-size: 0.82rem;
+      padding: 0.72rem 0.35rem;
+      font-size: 0.78rem;
       font-weight: 600;
       color: var(--ink-secondary);
       border-bottom: 2px solid transparent;
+      white-space: nowrap;
+      overflow: hidden;
+      text-overflow: ellipsis;
     }
     .marg-tab.active { color: var(--accent); border-bottom-color: var(--accent); }
+    .kb-intro {
+      font-size: 0.78rem;
+      color: var(--ink-secondary);
+      line-height: 1.45;
+      margin: 0 0 0.75rem;
+    }
+    .kb-upload-box {
+      padding: 0.75rem;
+      border: 1px solid var(--rule-strong);
+      border-radius: 8px;
+      background: var(--surface-alt);
+      display: flex;
+      flex-direction: column;
+      gap: 0.55rem;
+      margin-bottom: 0.9rem;
+    }
+    .kb-field-row {
+      display: flex;
+      flex-direction: column;
+      gap: 0.25rem;
+    }
+    .kb-label {
+      font-size: 0.74rem;
+      font-weight: 600;
+      color: var(--ink-secondary);
+    }
+    .kb-file-input {
+      width: 100%;
+      font-size: 0.78rem;
+      color: var(--ink-secondary);
+    }
+    .kb-status {
+      font-size: 0.76rem;
+      line-height: 1.35;
+      color: var(--ink-secondary);
+    }
+    .kb-status.ok { color: var(--ok); }
+    .kb-status.err { color: var(--err); }
+    .kb-zone-pill {
+      display: inline-block;
+      padding: 0.12rem 0.45rem;
+      border: 1px solid var(--rule-strong);
+      border-radius: 4px;
+      background: var(--accent-tint);
+      color: var(--accent);
+      font-size: 0.71rem;
+      font-weight: 600;
+    }
+    .kb-doc-actions {
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      gap: 0.5rem;
+      margin-top: 0.35rem;
+      font-size: 0.74rem;
+      color: var(--ink-dim);
+    }
+    .kb-del-btn {
+      font-size: 0.74rem;
+      color: var(--err);
+      padding: 0.15rem 0.4rem;
+      border-radius: 4px;
+      border: 1px solid transparent;
+    }
+    .kb-del-btn:hover { border-color: var(--err); }
+    .source-link.is-internal { cursor: default; }
+    .source-link.is-internal:hover { color: var(--ink); text-decoration: none; }
 
     .marg-scroll {
       flex: 1;
@@ -924,6 +994,14 @@
                   <button type="button" class="depth-opt" data-depth="balanced" onclick="setDepth('balanced')">Équilibré</button>
                   <button type="button" class="depth-opt" data-depth="deep" onclick="setDepth('deep')">Approfondi</button>
                 </div>
+                <select id="search-scope" class="engine-select" aria-label="Source documentaire" onchange="onScopeChange()">
+                  <option value="web">Web uniquement</option>
+                  <option value="hybrid">Hybride (Interne + Web)</option>
+                  <option value="internal">Base interne (0 Web)</option>
+                </select>
+                <select id="kb-zone-filter" class="engine-select hidden" aria-label="Zone interne">
+                  <option value="">Toutes les zones</option>
+                </select>
                 <select id="search-engine" class="engine-select" aria-label="Moteur de recherche">
                   <option value="tavily">Auto (Tavily puis DuckDuckGo)</option>
                   <option value="duckduckgo">DuckDuckGo (0 crédit)</option>
@@ -1092,12 +1170,43 @@
         <button type="button" class="marg-tab active" id="tab-sources-btn" onclick="switchRightTab('sources')">
           Sources (<span id="sources-count-tab">0</span>)
         </button>
+        <button type="button" class="marg-tab" id="tab-kb-btn" onclick="switchRightTab('kb')">
+          Base interne (<span id="kb-count-tab">0</span>)
+        </button>
         <button type="button" class="marg-tab" id="tab-audit-btn" onclick="switchRightTab('audit')">
-          Plan et vérification
+          Audit
         </button>
       </div>
       <div class="marg-scroll" id="sources-pane">
         <div class="empty-state">Les sources consultées apparaîtront ici dès le début de l'enquête.</div>
+      </div>
+      <div class="marg-scroll hidden" id="kb-pane">
+        <p class="kb-intro">
+          Documents privés indexés localement sur CPU (SQLite FTS5). En mode « Base interne », aucune requête ne part sur Internet.
+        </p>
+        <div class="kb-upload-box">
+          <div class="kb-field-row">
+            <label class="kb-label" for="kb-zone-input">Zone documentaire</label>
+            <input id="kb-zone-input" class="field-input" value="general" list="kb-zone-suggestions" maxlength="40" placeholder="ex. rh, finance, juridique" />
+            <datalist id="kb-zone-suggestions">
+              <option value="general"></option>
+              <option value="rh"></option>
+              <option value="finance"></option>
+              <option value="juridique"></option>
+            </datalist>
+          </div>
+          <div class="kb-field-row">
+            <label class="kb-label" for="kb-file-input">Fichiers (.pdf, .txt, .md, .csv, .json)</label>
+            <input type="file" id="kb-file-input" class="kb-file-input" multiple accept=".txt,.md,.csv,.json,.pdf" />
+          </div>
+          <button type="button" class="primary-btn" id="kb-upload-btn" onclick="uploadKnowledgeFiles()" style="width:100%;">
+            Indexer dans la base
+          </button>
+          <div id="kb-upload-status" class="kb-status hidden"></div>
+        </div>
+        <div id="kb-doc-list">
+          <div class="empty-state">Aucun document interne indexé pour le moment.</div>
+        </div>
       </div>
       <div class="marg-scroll hidden" id="audit-pane">
         <div class="empty-state">Le cadrage et le bilan de vérification s'afficheront ici.</div>
@@ -1194,6 +1303,7 @@
         } else {
           overlay.classList.add("hidden");
           logoutBtn.classList.toggle("hidden", !data.auth_enabled);
+          loadKnowledgeBase();
         }
       } catch {
         // Offline
@@ -1258,11 +1368,117 @@
     }
 
     function switchRightTab(tab) {
-      const isSources = tab === "sources";
-      document.getElementById("tab-sources-btn").classList.toggle("active", isSources);
-      document.getElementById("tab-audit-btn").classList.toggle("active", !isSources);
-      document.getElementById("sources-pane").classList.toggle("hidden", !isSources);
-      document.getElementById("audit-pane").classList.toggle("hidden", isSources);
+      document.getElementById("tab-sources-btn").classList.toggle("active", tab === "sources");
+      document.getElementById("tab-kb-btn").classList.toggle("active", tab === "kb");
+      document.getElementById("tab-audit-btn").classList.toggle("active", tab === "audit");
+      document.getElementById("sources-pane").classList.toggle("hidden", tab !== "sources");
+      document.getElementById("kb-pane").classList.toggle("hidden", tab !== "kb");
+      document.getElementById("audit-pane").classList.toggle("hidden", tab !== "audit");
+    }
+
+    function onScopeChange() {
+      const scope = document.getElementById("search-scope").value;
+      document.getElementById("search-engine").classList.toggle("hidden", scope === "internal");
+      document.getElementById("kb-zone-filter").classList.toggle("hidden", scope === "web");
+    }
+
+    function showKbStatus(message, kind = "") {
+      const el = document.getElementById("kb-upload-status");
+      el.textContent = message;
+      el.className = "kb-status" + (kind ? " " + kind : "");
+      el.classList.remove("hidden");
+    }
+
+    async function loadKnowledgeBase() {
+      try {
+        const res = await fetch("/api/kb/documents");
+        if (!res.ok) return;
+        const data = await res.json();
+        renderKnowledgeBase(data.documents || [], data.zones || []);
+      } catch {
+        // Offline or auth pending
+      }
+    }
+
+    function renderKnowledgeBase(docs, zones) {
+      document.getElementById("kb-count-tab").textContent = String(docs.length);
+
+      const zoneFilter = document.getElementById("kb-zone-filter");
+      const currentZone = zoneFilter.value;
+      const zoneNames = Array.from(new Set(zones.map((z) => z.zone).filter(Boolean))).sort();
+      zoneFilter.innerHTML = '<option value="">Toutes les zones</option>' +
+        zoneNames.map((z) => `<option value="${escapeHtml(z)}">Zone : ${escapeHtml(z)}</option>`).join("");
+      if (zoneNames.includes(currentZone)) zoneFilter.value = currentZone;
+
+      const listEl = document.getElementById("kb-doc-list");
+      if (!docs.length) {
+        listEl.innerHTML = '<div class="empty-state">Aucun document interne indexé pour le moment.</div>';
+        return;
+      }
+      listEl.innerHTML = docs.map((d) => {
+        const kbSize = Math.max(1, Math.round((d.size_bytes || 0) / 1024));
+        return `
+          <div class="source-entry">
+            <div class="source-meta-line">
+              <span class="kb-zone-pill">${escapeHtml(d.zone || "general")}</span>
+              <span>${d.chunk_count || 0} extraits · ${kbSize} Ko</span>
+            </div>
+            <div class="source-link is-internal">${escapeHtml(d.filename)}</div>
+            <div class="kb-doc-actions">
+              <span>Indexé localement</span>
+              <button type="button" class="kb-del-btn" onclick="deleteKnowledgeDoc('${escapeHtml(d.doc_id)}')" aria-label="Supprimer ${escapeHtml(d.filename)}">Supprimer</button>
+            </div>
+          </div>
+        `;
+      }).join("");
+    }
+
+    async function uploadKnowledgeFiles() {
+      const input = document.getElementById("kb-file-input");
+      const btn = document.getElementById("kb-upload-btn");
+      const zone = (document.getElementById("kb-zone-input").value || "general").trim() || "general";
+      if (!input.files || !input.files.length) {
+        showKbStatus("Sélectionnez au moins un fichier (.pdf, .txt, .md, .csv, .json).", "err");
+        return;
+      }
+      const formData = new FormData();
+      formData.append("zone", zone);
+      Array.from(input.files).forEach((f) => formData.append("file", f));
+
+      btn.disabled = true;
+      showKbStatus("Indexation locale en cours...");
+      try {
+        const res = await fetch("/api/kb/upload", { method: "POST", body: formData });
+        const data = await res.json().catch(() => ({}));
+        if (!res.ok) {
+          showKbStatus(data.error || `Erreur HTTP ${res.status}`, "err");
+          return;
+        }
+        const added = (data.uploaded || []).length;
+        const totalChunks = (data.uploaded || []).reduce((acc, u) => acc + (u.chunk_count || 0), 0);
+        input.value = "";
+        renderKnowledgeBase(data.documents || [], data.zones || []);
+        showKbStatus(`${added} fichier(s) indexé(s) (${totalChunks} extraits) dans la zone « ${zone} ».`, "ok");
+      } catch (err) {
+        showKbStatus("Échec de l'envoi : " + String(err), "err");
+      } finally {
+        btn.disabled = false;
+      }
+    }
+
+    async function deleteKnowledgeDoc(docId) {
+      try {
+        const res = await fetch(`/api/kb/documents/${encodeURIComponent(docId)}`, { method: "DELETE" });
+        const data = await res.json().catch(() => ({}));
+        if (res.ok) {
+          renderKnowledgeBase(data.documents || [], data.zones || []);
+          showKbStatus("Document retiré de l'index interne.", "ok");
+        } else {
+          showKbStatus(data.error || "Suppression impossible.", "err");
+        }
+      } catch (err) {
+        showKbStatus("Erreur réseau : " + String(err), "err");
+      }
     }
 
     function resetSession() {
@@ -1408,6 +1624,8 @@
       const hitl = document.getElementById("hitl").checked;
       const allowClarify = document.getElementById("clarify-toggle").checked;
       const searchEngine = document.getElementById("search-engine").value;
+      const searchScope = document.getElementById("search-scope").value;
+      const kbZone = document.getElementById("kb-zone-filter").value;
 
       document.getElementById("hero-section").classList.add("hidden");
       document.getElementById("composer-box").classList.add("hidden");
@@ -1437,7 +1655,11 @@
         allow_clarification: String(allowClarify),
         depth: selectedDepth,
         search_provider: searchEngine,
+        search_scope: searchScope,
       });
+      if (kbZone && searchScope !== "web") {
+        params.set("zones", kbZone);
+      }
       connectEventStream(`/api/runs/${currentThreadId}/stream?${params.toString()}`);
     }
 
@@ -1698,16 +1920,21 @@
       pane.innerHTML = sources.map((s, idx) => {
         const num = idx + 1;
         const rel = Math.round((s.reliability_score || 0) * 100);
-        const safeUrl = sanitizeUrl(s.url);
-        const typeLabel = typeMap[s.source_type || "unknown"] || "Web";
+        const rawUrl = String(s.url || "");
+        const isInternal = rawUrl.startsWith("kb://");
+        const safeUrl = isInternal ? "" : sanitizeUrl(rawUrl);
+        const typeLabel = isInternal ? "Interne" : (typeMap[s.source_type || "unknown"] || "Web");
+        const titleHtml = isInternal
+          ? `<span class="source-link is-internal">${escapeHtml(s.title || s.domain || rawUrl)}</span>`
+          : `<a class="source-link" href="${safeUrl}" target="_blank" rel="noopener noreferrer">${escapeHtml(s.title || rawUrl)}</a>`;
         return `
           <div class="source-entry" id="source-card-${num}">
             <div class="source-meta-line">
               <span class="source-idx">[${num}]</span>
-              <span class="source-host">${escapeHtml(s.domain || safeUrl)}</span>
+              <span class="source-host">${escapeHtml(s.domain || safeUrl || "kb")}</span>
               <span>${escapeHtml(typeLabel)} ${rel} %</span>
             </div>
-            <a class="source-link" href="${safeUrl}" target="_blank" rel="noopener noreferrer">${escapeHtml(s.title || s.url)}</a>
+            ${titleHtml}
             ${s.snippet ? `<div class="source-excerpt">${escapeHtml(s.snippet)}</div>` : ""}
           </div>
         `;

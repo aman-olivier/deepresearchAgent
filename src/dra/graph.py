@@ -17,7 +17,7 @@ from dra.nodes.finalize import finalize_node
 from dra.nodes.plan import make_plan_node
 from dra.nodes.verify import make_verify_node
 from dra.nodes.write import make_write_node
-from dra.providers.search import SearchProvider
+from dra.providers.search import PrivateRetriever, SearchProvider
 from dra.state import ResearchState
 
 
@@ -29,6 +29,7 @@ def build_graph(
     medium_model: BaseChatModel | None = None,
     economy_model: BaseChatModel | None = None,
     search_provider: SearchProvider | None = None,
+    private_retriever: PrivateRetriever | None = None,
 ) -> Any:
     """Compile the outer hybrid LangGraph workflow.
 
@@ -44,6 +45,7 @@ def build_graph(
         "research_wave",
         make_research_wave_node(
             search_provider=search_provider,
+            private_retriever=private_retriever,
             researcher_model=medium_model,
             compressor_model=economy_model,
         ),

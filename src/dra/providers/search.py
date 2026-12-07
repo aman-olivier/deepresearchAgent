@@ -37,7 +37,11 @@ def classify_domain(
     url: str,
 ) -> tuple[str, Literal["official", "academic", "news", "secondary", "unknown"], float]:
     """Heuristically classify domain type and base reliability score."""
-    host = (urlparse(url).hostname or "").lower().removeprefix("www.")
+    parsed = urlparse(url)
+    if parsed.scheme == "kb":
+        zone = parsed.netloc or "general"
+        return f"kb:{zone}", "official", 0.96
+    host = (parsed.hostname or "").lower().removeprefix("www.")
     if not host:
         return "", "unknown", 0.3
     if host in {

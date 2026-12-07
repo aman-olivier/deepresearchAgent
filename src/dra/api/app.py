@@ -28,6 +28,7 @@ from dra.config import Settings, get_settings
 from dra.graph import build_graph
 from dra.observability.feedback import submit_user_feedback
 from dra.observability.tracing import build_trace_config
+from dra.providers.knowledge_base import EnterpriseKnowledgeBase, normalize_zone
 from dra.security.auth import AuthError, SlidingWindowRateLimiter, verify_credentials
 
 UI_PATH = Path(__file__).resolve().parent / "ui.html"
@@ -222,15 +223,18 @@ def create_app(
     *,
     graph_instance: Any | None = None,
     settings_override: Settings | None = None,
+    knowledge_base: EnterpriseKnowledgeBase | None = None,
 ) -> Starlette:
     """Create the ASGI Starlette application wrapping the DRA graph."""
     if settings_override is None:
         get_settings().export_to_environ()
     initial_cfg = settings_override or get_settings()
     checkpointer = MemorySaver()
-    dra_graph = graph_instance or build_graph(checkpointer=checkpointer)
+    kb = knowledge_base or EnterpriseKnowledgeBase(initial_cfg.knowledge_base_path)
+    dra_graph = graph_instance or build_graph(checkpointer=checkpointer, private_retriever=kb)
     artifacts: dict[str, dict[str, Any]] = {}
     thread_owners: dict[str, str] = {}
+    thread_configs: dict[str, dict[str, Any]] = {}
     sessions: dict[str, dict[str, Any]] = {}
     limiter = SlidingWindowRateLimiter(
         max_requests=initial_cfg.rate_limit_requests,
@@ -393,10 +397,24 @@ def create_app(
         if own_err is not None:
             return own_err
         run_id = str(uuid.uuid4())
+        raw_cfg = dict(body.get("configurable") or {})
+        scope_val = str(body.get("search_scope") or raw_cfg.get("search_scope") or "").lower()
+        if scope_val in ("web", "hybrid", "internal"):
+            raw_cfg["search_scope"] = scope_val
+        zones_val = body.get("zones") or raw_cfg.get("knowledge_zones")
+        if isinstance(zones_val, str):
+            zones_val = [normalize_zone(z) for z in zones_val.split(",") if z.strip()]
+        elif isinstance(zones_val, list):
+            zones_val = [normalize_zone(str(z)) for z in zones_val if str(z).strip()]
+        if zones_val:
+            raw_cfg["knowledge_zones"] = zones_val
+        raw_cfg["knowledge_owner_id"] = str(ident["identity"])
+        raw_cfg["knowledge_base_path"] = str(kb.db_path)
+        thread_configs[thread_id] = raw_cfg
         cfg = build_trace_config(
             run_id=run_id,
             thread_id=thread_id,
-            configurable=body.get("configurable") or {},
+            configurable=raw_cfg,
         )
         out = await dra_graph.ainvoke({"messages": [HumanMessage(content=question)]}, config=cfg)
         payload = _format_run_response(thread_id, run_id, out)
@@ -532,6 +550,17 @@ def create_app(
         search_provider_param = request.query_params.get("search_provider", "").lower()
         if search_provider_param in ("tavily", "duckduckgo", "arxiv"):
             configurable["search_provider"] = search_provider_param
+        scope_param = request.query_params.get("search_scope", "web").lower()
+        if scope_param in ("web", "hybrid", "internal"):
+            configurable["search_scope"] = scope_param
+        zones_raw = request.query_params.get("zones", "").strip()
+        if zones_raw:
+            configurable["knowledge_zones"] = [
+                normalize_zone(z) for z in zones_raw.split(",") if z.strip()
+            ]
+        configurable["knowledge_owner_id"] = str(ident["identity"])
+        configurable["knowledge_base_path"] = str(kb.db_path)
+        thread_configs[thread_id] = configurable
 
         run_id = str(uuid.uuid4())
         cfg = build_trace_config(
@@ -560,7 +589,11 @@ def create_app(
         if feedback_text:
             resume_payload["feedback"] = feedback_text
         run_id = str(uuid.uuid4())
-        cfg = build_trace_config(run_id=run_id, thread_id=thread_id)
+        cfg = build_trace_config(
+            run_id=run_id,
+            thread_id=thread_id,
+            configurable=thread_configs.get(thread_id, {}),
+        )
         return _stream_response(Command(resume=resume_payload), cfg, thread_id, run_id)
 
     async def resume_run(request: Request) -> JSONResponse:
@@ -576,7 +609,11 @@ def create_app(
             return own_err
         body = await request.json()
         run_id = str(uuid.uuid4())
-        cfg = build_trace_config(run_id=run_id, thread_id=thread_id)
+        cfg = build_trace_config(
+            run_id=run_id,
+            thread_id=thread_id,
+            configurable=thread_configs.get(thread_id, {}),
+        )
         out = await dra_graph.ainvoke(Command(resume=body), config=cfg)
         payload = _format_run_response(thread_id, run_id, out)
         artifacts[thread_id] = payload
@@ -624,6 +661,75 @@ def create_app(
         )
         return JSONResponse(rec)
 
+    async def kb_list(request: Request) -> JSONResponse:
+        ident, err = _authorize(request)
+        if err is not None or ident is None:
+            return err or JSONResponse({"error": "Unauthorized"}, status_code=401)
+        zone = request.query_params.get("zone") or None
+        owner = str(ident["identity"])
+        return JSONResponse(
+            {
+                "documents": kb.list_documents(zone=zone, owner_id=owner),
+                "zones": kb.list_zones(owner_id=owner),
+            }
+        )
+
+    async def kb_upload(request: Request) -> JSONResponse:
+        ident, err = _authorize(request)
+        if err is not None or ident is None:
+            return err or JSONResponse({"error": "Unauthorized"}, status_code=401)
+        cfg_settings = settings_override or get_settings()
+        owner = str(ident["identity"])
+        form = await request.form()
+        zone = normalize_zone(str(form.get("zone", "general")))
+        files = form.getlist("file") or form.getlist("files")
+        if not files:
+            return JSONResponse({"error": "No file provided in form field 'file'"}, status_code=400)
+        uploaded: list[dict[str, Any]] = []
+        for item in files:
+            filename = str(getattr(item, "filename", "") or "").strip()
+            if not filename or not hasattr(item, "read"):
+                continue
+            raw = await item.read()  # type: ignore[union-attr]
+            try:
+                rec = kb.ingest_file(
+                    filename,
+                    raw,
+                    zone=zone,
+                    owner_id=owner,
+                    content_type=str(getattr(item, "content_type", "") or ""),
+                    max_bytes=cfg_settings.knowledge_max_file_bytes,
+                )
+                uploaded.append(rec)
+            except ValueError as exc:
+                return JSONResponse({"error": str(exc)}, status_code=400)
+        if not uploaded:
+            return JSONResponse({"error": "No readable file found"}, status_code=400)
+        return JSONResponse(
+            {
+                "uploaded": uploaded,
+                "documents": kb.list_documents(owner_id=owner),
+                "zones": kb.list_zones(owner_id=owner),
+            }
+        )
+
+    async def kb_delete(request: Request) -> JSONResponse:
+        ident, err = _authorize(request)
+        if err is not None or ident is None:
+            return err or JSONResponse({"error": "Unauthorized"}, status_code=401)
+        doc_id = str(request.path_params["doc_id"])
+        owner = str(ident["identity"])
+        deleted = kb.delete_document(doc_id, owner_id=owner)
+        if not deleted:
+            return JSONResponse({"error": "Document not found or forbidden"}, status_code=404)
+        return JSONResponse(
+            {
+                "deleted": doc_id,
+                "documents": kb.list_documents(owner_id=owner),
+                "zones": kb.list_zones(owner_id=owner),
+            }
+        )
+
     routes = [
         Route("/health", health, methods=["GET"]),
         Route("/", ui, methods=["GET"]),
@@ -631,6 +737,9 @@ def create_app(
         Route("/api/auth/me", auth_me, methods=["GET"]),
         Route("/api/auth/login", auth_login, methods=["POST"]),
         Route("/api/auth/logout", auth_logout, methods=["POST"]),
+        Route("/api/kb/documents", kb_list, methods=["GET"]),
+        Route("/api/kb/upload", kb_upload, methods=["POST"]),
+        Route("/api/kb/documents/{doc_id}", kb_delete, methods=["DELETE"]),
         Route("/api/runs", create_run, methods=["POST"]),
         Route("/api/runs/{thread_id}/stream", stream_run, methods=["GET"]),
         Route("/api/runs/{thread_id}/resume/stream", resume_stream, methods=["GET"]),

@@ -53,6 +53,11 @@ class Settings(BaseSettings):
     search_max_results: int = Field(default=5, ge=1, le=20)
     search_cache_ttl_seconds: float = Field(default=86400.0, gt=0.0)
     search_cache_path: str = ".dra_cache/search_cache.sqlite"
+    search_scope: Literal["web", "hybrid", "internal"] = "web"
+    knowledge_base_path: str = ".dra_cache/knowledge_base.sqlite"
+    knowledge_max_file_bytes: int = Field(default=10_000_000, ge=10_000, le=50_000_000)
+    knowledge_zones: list[str] = Field(default_factory=list)
+    knowledge_owner_id: str | None = None
 
     # Run budgets & depth limits
     max_cost_usd: float = Field(default=3.0, gt=0.0)

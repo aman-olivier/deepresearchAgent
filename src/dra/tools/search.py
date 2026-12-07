@@ -8,11 +8,13 @@ from langchain_core.tools import BaseTool, tool
 
 from dra.config import Settings
 from dra.providers.cache import CachedSearchProvider
+from dra.providers.knowledge_base import EnterpriseKnowledgeBase
 from dra.providers.search import (
     ArxivSearchProvider,
     BudgetedSearchProvider,
     DuckDuckGoSearchProvider,
     FallbackSearchProvider,
+    PrivateRetriever,
     SearchProvider,
     SearchResult,
     TavilySearchProvider,
@@ -101,6 +103,19 @@ def format_search_results(results: list[SearchResult]) -> str:
     return "\n\n".join(lines)
 
 
+def _record_results(
+    results: list[SearchResult],
+    source_sink: dict[str, Source] | None,
+) -> None:
+    if source_sink is None:
+        return
+    for item in results:
+        src = search_result_to_source(item)
+        prev = source_sink.get(src.source_id)
+        if prev is None or src.reliability_score >= prev.reliability_score:
+            source_sink[src.source_id] = src
+
+
 def make_web_search_tool(
     provider: SearchProvider,
     source_sink: dict[str, Source] | None = None,
@@ -124,12 +139,7 @@ def make_web_search_tool(
                 "Web search quota for this run is reached. "
                 "Do not call web_search again; synthesize from already collected sources."
             )
-        if source_sink is not None:
-            for item in results:
-                src = search_result_to_source(item)
-                prev = source_sink.get(src.source_id)
-                if prev is None or src.reliability_score >= prev.reliability_score:
-                    source_sink[src.source_id] = src
+        _record_results(results, source_sink)
         return format_search_results(results)
 
     return web_search
@@ -148,10 +158,38 @@ def make_academic_search_tool(
         """Search academic preprints on arXiv and return abstracts tagged by source_id."""
         bounded_max = max(1, min(10, max_results))
         results = await arxiv.search(query, max_results=bounded_max)
-        if source_sink is not None:
-            for item in results:
-                src = search_result_to_source(item)
-                source_sink[src.source_id] = src
+        _record_results(results, source_sink)
         return format_search_results(results)
 
     return academic_search
+
+
+def make_internal_search_tool(
+    retriever: PrivateRetriever,
+    source_sink: dict[str, Source] | None = None,
+    *,
+    default_top_k: int = 5,
+    zones: list[str] | None = None,
+    owner_id: str | None = None,
+) -> BaseTool:
+    """Create an async `internal_search` tool querying the private enterprise RAG store."""
+
+    @tool("internal_search")
+    async def internal_search(query: str, top_k: int = default_top_k) -> str:
+        """Search private enterprise documents inside allowed zones and tag by source_id."""
+        bounded_k = max(1, min(12, top_k))
+        if isinstance(retriever, EnterpriseKnowledgeBase):
+            results = await retriever.retrieve(
+                query,
+                top_k=bounded_k,
+                zones=zones or None,
+                owner_id=owner_id,
+            )
+        else:
+            results = await retriever.retrieve(query, top_k=bounded_k)
+        if not results:
+            return "No matching internal documents found in the selected knowledge zones."
+        _record_results(results, source_sink)
+        return format_search_results(results)
+
+    return internal_search
