@@ -642,7 +642,7 @@ requires-dist = [
     { name = "langchain-tavily", specifier = ">=0.2.18" },
     { name = "langgraph", specifier = ">=1.2.24" },
     { name = "langgraph-checkpoint-postgres", specifier = ">=3.2.1" },
-    { name = "langsmith", specifier = ">=0.16.3" },
+    { name = "langsmith", specifier = ">=0.16.8" },
     { name = "psycopg", extras = ["binary"], specifier = ">=3.3.9" },
     { name = "pydantic-settings", specifier = ">=2.16.3" },
     { name = "pypdf", specifier = ">=7.3.0" },
@@ -1636,7 +1636,7 @@ wheels = [
 
 [[package]]
 name = "langsmith"
-version = "0.16.3"
+version = "0.16.8"
 source = { registry = "https://pypi.org/simple" }
 dependencies = [
     { name = "anyio" },
@@ -1654,9 +1654,9 @@ dependencies = [
     { name = "xxhash" },
     { name = "zstandard" },
 ]
-sdist = { url = "https://files.pythonhosted.org/packages/03/46/3904adfe4d30a4f20a585650c394467755769f222d1933833146601ddb62/langsmith-0.16.3.tar.gz", hash = "sha256:d0e269f95686130670259929d00a99e5a1b94f660ba750098c9eab60b97a772a", size = 5141405, upload-time = "2026-11-29T17:51:50.243Z" }
+sdist = { url = "https://files.pythonhosted.org/packages/69/bb/939dc97829c2193276acbb8a06652741f3296af5737e214c84407a4c20bd/langsmith-0.16.8.tar.gz", hash = "sha256:d018e8ac397371e57e57c192763d88f00165fc37b521b55926970445ce10d304", size = 5207497, upload-time = "2026-12-04T10:57:55.272Z" }
 wheels = [
-    { url = "https://files.pythonhosted.org/packages/07/5d/f1495073267c26f4e5f4c826de288ece92fe906137f04eb64d207f49dd8b/langsmith-0.16.3-py3-none-any.whl", hash = "sha256:2df8fa8250733a449081896f239f071f6c861a59e7c904cfd5e74ca738f2778c", size = 1046941, upload-time = "2026-11-29T17:51:48.361Z" },
+    { url = "https://files.pythonhosted.org/packages/9f/c3/6e4612300ff52754a668788e15c1eab8d84f1d977cb473502180db94070f/langsmith-0.16.8-py3-none-any.whl", hash = "sha256:f19eff665883d8395938fa42dfc714b4eaa70ad5ed2a2ff4f8615fabb1d2babb", size = 1101701, upload-time = "2026-12-04T10:57:53.364Z" },
 ]
 
 [package.optional-dependencies]
