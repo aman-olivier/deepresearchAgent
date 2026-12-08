@@ -55,7 +55,7 @@ include = ["src", "evals", "tests"]
 
 [dependency-groups]
 dev = [
-    "langgraph-cli[inmem]>=0.4.31",
+    "langgraph-cli[inmem]>=0.4.45",
     "pre-commit>=4.7.0",
     "pyright>=1.1.414",
     "pytest>=9.2.0",
