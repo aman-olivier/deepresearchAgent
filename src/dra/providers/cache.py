@@ -32,31 +32,40 @@ class CachedSearchProvider(SearchProvider):
         self.hits = 0
         self.misses = 0
 
-        if self.cache_path is not None:
-            self.cache_path.parent.mkdir(parents=True, exist_ok=True)
-            self._conn = sqlite3.connect(str(self.cache_path), check_same_thread=False)
-            self._conn.execute(
-                """
-                CREATE TABLE IF NOT EXISTS search_cache (
-                    cache_key TEXT PRIMARY KEY,
-                    created_at REAL NOT NULL,
-                    payload_json TEXT NOT NULL
-                )
-                """
+    def _ensure_conn(self) -> sqlite3.Connection | None:
+        if self.cache_path is None:
+            return None
+        if self._conn is not None:
+            return self._conn
+        self.cache_path.parent.mkdir(parents=True, exist_ok=True)
+        conn = sqlite3.connect(str(self.cache_path), check_same_thread=False)
+        conn.execute(
+            """
+            CREATE TABLE IF NOT EXISTS search_cache (
+                cache_key TEXT PRIMARY KEY,
+                created_at REAL NOT NULL,
+                payload_json TEXT NOT NULL
             )
-            self._conn.commit()
+            """
+        )
+        conn.commit()
+        self._conn = conn
+        return self._conn
 
     @staticmethod
     def _key_to_str(key: tuple[str, int, str | None]) -> str:
         return json.dumps(list(key), ensure_ascii=True)
 
     def _read_disk(self, key: tuple[str, int, str | None]) -> list[SearchResult] | None:
-        if self._conn is None:
+        if self.cache_path is None:
             return None
         key_str = self._key_to_str(key)
         now = time.time()
         with self._db_lock:
-            row = self._conn.execute(
+            conn = self._ensure_conn()
+            if conn is None:
+                return None
+            row = conn.execute(
                 "SELECT created_at, payload_json FROM search_cache WHERE cache_key = ?",
                 (key_str,),
             ).fetchone()
@@ -64,27 +73,30 @@ class CachedSearchProvider(SearchProvider):
                 return None
             created_at, payload_json = float(row[0]), str(row[1])
             if (now - created_at) >= self.ttl_seconds:
-                self._conn.execute("DELETE FROM search_cache WHERE cache_key = ?", (key_str,))
-                self._conn.commit()
+                conn.execute("DELETE FROM search_cache WHERE cache_key = ?", (key_str,))
+                conn.commit()
                 return None
         raw_list = json.loads(payload_json)
         return [SearchResult.model_validate(item) for item in raw_list]
 
     def _write_disk(self, key: tuple[str, int, str | None], results: list[SearchResult]) -> None:
-        if self._conn is None or not results:
+        if self.cache_path is None or not results:
             return
         key_str = self._key_to_str(key)
         payload = json.dumps([r.model_dump() for r in results], ensure_ascii=True)
         now = time.time()
         with self._db_lock:
-            self._conn.execute(
+            conn = self._ensure_conn()
+            if conn is None:
+                return
+            conn.execute(
                 """
                 INSERT OR REPLACE INTO search_cache (cache_key, created_at, payload_json)
                 VALUES (?, ?, ?)
                 """,
                 (key_str, now, payload),
             )
-            self._conn.commit()
+            conn.commit()
 
     async def search(
         self,
@@ -102,7 +114,7 @@ class CachedSearchProvider(SearchProvider):
                 self.hits += 1
                 return list(cached[1])
 
-            disk_cached = self._read_disk(key)
+            disk_cached = await asyncio.to_thread(self._read_disk, key)
             if disk_cached is not None:
                 self._cache[key] = (now_mono, list(disk_cached))
                 self.hits += 1
@@ -112,7 +124,7 @@ class CachedSearchProvider(SearchProvider):
             results = await self.inner.search(query, max_results=max_results, recency=recency)
             if results:
                 self._cache[key] = (now_mono, list(results))
-                self._write_disk(key, results)
+                await asyncio.to_thread(self._write_disk, key, results)
             return list(results)
 
     def close(self) -> None:

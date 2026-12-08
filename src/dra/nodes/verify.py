@@ -14,7 +14,7 @@ from langgraph.types import Command
 from dra.config import Settings
 from dra.observability.logging import get_logger
 from dra.prompts import load_prompt
-from dra.providers.models import get_chat_model, invoke_structured
+from dra.providers.models import aget_chat_model, invoke_structured
 from dra.providers.quality import curate_sources
 from dra.state import (
     BudgetState,
@@ -41,7 +41,7 @@ async def verify_node(
     model_override: BaseChatModel | None = None,
 ) -> Command[Literal["research_wave", "write", "finalize"]]:
     """Audit draft claims against findings & sources, triggering rewrite or gap search if needed."""
-    settings = Settings.from_runnable_config(config)
+    settings = await Settings.afrom_runnable_config(config)
     logger = get_logger("dra.nodes.verify")
 
     draft = state.get("draft") or ""
@@ -92,7 +92,7 @@ async def verify_node(
         findings_text=findings_text[:20000],
         sources_text=sources_text[:8000],
     )
-    model = get_chat_model("strong", settings=settings, override_model=model_override)
+    model = await aget_chat_model("strong", settings=settings, override_model=model_override)
     report = await invoke_structured(
         model,
         VerificationReport,

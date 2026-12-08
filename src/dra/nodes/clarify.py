@@ -13,8 +13,8 @@ from langgraph.types import Command
 from dra.config import Settings
 from dra.observability.logging import get_logger
 from dra.prompts import get_all_prompt_hashes, load_prompt
-from dra.providers.knowledge_base import build_internal_context_hint
-from dra.providers.models import get_chat_model, invoke_structured
+from dra.providers.knowledge_base import abuild_internal_context_hint
+from dra.providers.models import aget_chat_model, invoke_structured
 from dra.state import ClarificationDecision, ResearchState
 
 
@@ -34,7 +34,7 @@ async def clarify_node(
     model_override: BaseChatModel | None = None,
 ) -> Command[Literal["brief", "__end__"]]:
     """Analyze the conversation and ask at most one clarifying question if needed."""
-    settings = Settings.from_runnable_config(config)
+    settings = await Settings.afrom_runnable_config(config)
     logger = get_logger("dra.nodes.clarify")
     prompt_hashes = get_all_prompt_hashes()
 
@@ -52,9 +52,9 @@ async def clarify_node(
     conversation = get_buffer_string(messages)
     today = datetime.now(UTC).strftime("%Y-%m-%d")
     prompt = load_prompt("clarify").format(today=today, conversation=conversation)
-    prompt += build_internal_context_hint(settings)
+    prompt += await abuild_internal_context_hint(settings)
 
-    model = get_chat_model("strong", settings=settings, override_model=model_override)
+    model = await aget_chat_model("strong", settings=settings, override_model=model_override)
     decision = await invoke_structured(
         model,
         ClarificationDecision,

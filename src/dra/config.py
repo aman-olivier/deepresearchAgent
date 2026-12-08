@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import asyncio
 import os
 from functools import lru_cache
 from typing import Any, Literal
@@ -123,6 +124,13 @@ class Settings(BaseSettings):
         if not overrides:
             return base
         return base.model_copy(update=overrides)
+
+    @classmethod
+    async def afrom_runnable_config(cls, config: RunnableConfig | None = None) -> Settings:
+        """Non-blocking `from_runnable_config` avoiding `.env` stat calls inside async loops."""
+        if get_settings.cache_info().currsize == 0:
+            await asyncio.to_thread(get_settings)
+        return cls.from_runnable_config(config)
 
     def export_to_environ(self) -> None:
         """Populate missing standard provider/tracing env vars from loaded settings."""

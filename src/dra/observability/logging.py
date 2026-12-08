@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import logging
+import sys
 from collections.abc import Iterator
 from contextlib import contextmanager
 from typing import Any
@@ -13,9 +14,10 @@ import structlog
 def configure_logging(log_level: str = "INFO", json_logs: bool = False) -> None:
     """Configure structlog and stdlib logging once for the process."""
     level = getattr(logging, log_level.upper(), logging.INFO)
+    logging.basicConfig(format="%(message)s", stream=sys.stdout, level=level, force=True)
     shared_processors: list[structlog.types.Processor] = [
         structlog.contextvars.merge_contextvars,
-        structlog.processors.add_log_level,
+        structlog.stdlib.add_log_level,
         structlog.processors.TimeStamper(fmt="iso", utc=True),
     ]
     renderer: structlog.types.Processor = (
@@ -27,7 +29,7 @@ def configure_logging(log_level: str = "INFO", json_logs: bool = False) -> None:
         processors=[*shared_processors, renderer],
         wrapper_class=structlog.make_filtering_bound_logger(level),
         context_class=dict,
-        logger_factory=structlog.PrintLoggerFactory(),
+        logger_factory=structlog.stdlib.LoggerFactory(),
         cache_logger_on_first_use=False,
     )
 
@@ -55,3 +57,7 @@ def bind_run_context(
     finally:
         if payload:
             structlog.contextvars.unbind_contextvars(*payload.keys())
+
+
+if not structlog.is_configured():
+    configure_logging()

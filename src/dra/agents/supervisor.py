@@ -17,7 +17,7 @@ from dra.config import Settings
 from dra.observability.logging import get_logger
 from dra.prompts import load_prompt
 from dra.providers.knowledge_base import EnterpriseKnowledgeBase
-from dra.providers.models import get_chat_model, invoke_structured
+from dra.providers.models import aget_chat_model, invoke_structured
 from dra.providers.search import PrivateRetriever, SearchProvider
 from dra.state import (
     BudgetState,
@@ -90,7 +90,7 @@ async def research_wave_node(
     compressor_model: BaseChatModel | None = None,
 ) -> dict[str, Any]:
     """Execute current `plan.tasks` in parallel using isolated researcher contexts."""
-    settings = Settings.from_runnable_config(config)
+    settings = await Settings.afrom_runnable_config(config)
     logger = get_logger("dra.agents.supervisor")
     brief = state.get("brief") or ResearchBrief(
         title="Research", core_question="Answer user query."
@@ -118,7 +118,7 @@ async def research_wave_node(
     )
     active_provider = search_provider or owned_provider
     owned_kb = (
-        EnterpriseKnowledgeBase(settings.knowledge_base_path)
+        await asyncio.to_thread(EnterpriseKnowledgeBase, settings.knowledge_base_path)
         if private_retriever is None and settings.search_scope in ("internal", "hybrid")
         else None
     )
@@ -145,9 +145,9 @@ async def research_wave_node(
         searches_delta = get_search_calls_used(owned_provider) if owned_provider else 0
     finally:
         if owned_provider is not None:
-            close_search_provider(owned_provider)
+            await asyncio.to_thread(close_search_provider, owned_provider)
         if owned_kb is not None:
-            owned_kb.close()
+            await asyncio.to_thread(owned_kb.close)
 
     all_findings: list[Finding] = []
     merged_sources: dict[str, Source] = {}
@@ -193,7 +193,7 @@ async def assess_gaps_node(
     model_override: BaseChatModel | None = None,
 ) -> Command[Literal["research_wave", "write"]]:
     """Evaluate collected findings against the brief and loop up to `max_gap_loops`."""
-    settings = Settings.from_runnable_config(config)
+    settings = await Settings.afrom_runnable_config(config)
     logger = get_logger("dra.agents.supervisor")
     iteration = state.get("iteration", 0)
     budget = state.get("budget") or BudgetState()
@@ -230,7 +230,7 @@ async def assess_gaps_node(
         findings_text=findings_text[:15000],
     )
 
-    model = get_chat_model("strong", settings=settings, override_model=model_override)
+    model = await aget_chat_model("strong", settings=settings, override_model=model_override)
     assessment = await invoke_structured(
         model,
         GapAssessment,

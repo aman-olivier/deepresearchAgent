@@ -13,8 +13,8 @@ from langgraph.types import interrupt
 from dra.config import Settings
 from dra.observability.logging import get_logger
 from dra.prompts import load_prompt
-from dra.providers.knowledge_base import build_internal_context_hint
-from dra.providers.models import get_chat_model, invoke_structured
+from dra.providers.knowledge_base import abuild_internal_context_hint
+from dra.providers.models import aget_chat_model, invoke_structured
 from dra.state import ResearchBrief, ResearchPlan, ResearchState
 
 
@@ -25,7 +25,7 @@ async def plan_node(
     model_override: BaseChatModel | None = None,
 ) -> dict[str, Any]:
     """Create a bounded `ResearchPlan` and optionally pause for human approval."""
-    settings = Settings.from_runnable_config(config)
+    settings = await Settings.afrom_runnable_config(config)
     logger = get_logger("dra.nodes.plan")
     brief = state.get("brief")
     if brief is None:
@@ -37,9 +37,9 @@ async def plan_node(
         max_tasks=settings.max_parallel_researchers,
         brief_json=brief.model_dump_json(indent=2),
     )
-    prompt += build_internal_context_hint(settings)
+    prompt += await abuild_internal_context_hint(settings)
 
-    model = get_chat_model("strong", settings=settings, override_model=model_override)
+    model = await aget_chat_model("strong", settings=settings, override_model=model_override)
     plan = await invoke_structured(
         model,
         ResearchPlan,

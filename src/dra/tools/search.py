@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import asyncio
 from typing import Literal
 
 from langchain_core.tools import BaseTool, tool
@@ -195,7 +196,8 @@ def make_internal_search_tool(
                     owner_id=owner_id,
                 )
                 if not results:
-                    inventory = retriever.format_inventory(
+                    inventory = await asyncio.to_thread(
+                        retriever.format_inventory,
                         zones=zones or None,
                         owner_id=owner_id,
                     )
@@ -226,7 +228,11 @@ def make_internal_list_tool(
     @tool("list_internal_documents")
     async def list_internal_documents() -> str:
         """List all uploaded private documents (`doc_id`, filename, zone, chunks) in scope."""
-        return retriever.format_inventory(zones=zones or None, owner_id=owner_id)
+        return await asyncio.to_thread(
+            retriever.format_inventory,
+            zones=zones or None,
+            owner_id=owner_id,
+        )
 
     return list_internal_documents
 

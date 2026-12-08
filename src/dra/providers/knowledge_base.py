@@ -648,3 +648,10 @@ def build_internal_context_hint(settings: Any) -> str:
         "an uploaded document without exact keywords, do NOT ask for keywords; inspect the listed "
         "document(s) directly using read_internal_document or internal_search."
     )
+
+
+async def abuild_internal_context_hint(settings: Any) -> str:
+    """Non-blocking async wrapper around `build_internal_context_hint` for graph nodes."""
+    if getattr(settings, "search_scope", "web") not in ("internal", "hybrid"):
+        return ""
+    return await asyncio.to_thread(build_internal_context_hint, settings)

@@ -12,7 +12,7 @@ from langchain_core.runnables import RunnableConfig
 from dra.config import Settings
 from dra.observability.logging import get_logger
 from dra.prompts import load_prompt
-from dra.providers.models import get_chat_model
+from dra.providers.models import aget_chat_model
 from dra.providers.quality import curate_sources
 from dra.state import BudgetState, Report, ResearchBrief, ResearchState, Source
 
@@ -43,7 +43,7 @@ async def write_node(
     model_override: BaseChatModel | None = None,
 ) -> dict[str, Any]:
     """Write a cohesive single-pass Markdown report from brief, findings, and sources."""
-    settings = Settings.from_runnable_config(config)
+    settings = await Settings.afrom_runnable_config(config)
     logger = get_logger("dra.nodes.write")
     brief = state.get("brief") or ResearchBrief(
         title="Research Report", core_question="Answer the user's question."
@@ -94,7 +94,7 @@ async def write_node(
         limitations="\n".join(limitations) if limitations else "None",
     )
 
-    model = get_chat_model("strong", settings=settings, override_model=model_override)
+    model = await aget_chat_model("strong", settings=settings, override_model=model_override)
     response = await model.ainvoke([HumanMessage(content=prompt)], config=config)
     draft_md = str(response.content).strip()
 

@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import asyncio
 from typing import Literal
 
 from langchain.chat_models import init_chat_model
@@ -62,6 +63,25 @@ def get_chat_model(
     if api_key:
         return init_chat_model(model_name, temperature=temp, api_key=api_key)
     return init_chat_model(model_name, temperature=temp)
+
+
+async def aget_chat_model(
+    role: ModelRole = "strong",
+    *,
+    settings: Settings | None = None,
+    override_model: BaseChatModel | None = None,
+    temperature: float | None = None,
+) -> BaseChatModel:
+    """Instantiate a chat model off the event loop so lazy imports never trigger BlockBuster."""
+    if override_model is not None:
+        return override_model
+    return await asyncio.to_thread(
+        get_chat_model,
+        role,
+        settings=settings,
+        override_model=None,
+        temperature=temperature,
+    )
 
 
 async def invoke_structured[TModel: BaseModel](

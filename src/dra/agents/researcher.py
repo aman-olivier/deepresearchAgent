@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import asyncio
 from datetime import UTC, datetime
 from typing import Any
 
@@ -15,8 +16,8 @@ from dra.config import Settings
 from dra.middleware.stack import build_researcher_middleware
 from dra.observability.logging import get_logger
 from dra.prompts import load_prompt
-from dra.providers.knowledge_base import EnterpriseKnowledgeBase, build_internal_context_hint
-from dra.providers.models import get_chat_model, invoke_structured
+from dra.providers.knowledge_base import EnterpriseKnowledgeBase, abuild_internal_context_hint
+from dra.providers.models import aget_chat_model, invoke_structured
 from dra.providers.search import PrivateRetriever, SearchProvider
 from dra.state import BudgetState, Finding, ResearchBrief, ResearchTask, Source
 from dra.tools.fetch import make_fetch_page_tool
@@ -88,7 +89,9 @@ async def run_researcher_task(
         if private_retriever is not None:
             active_retriever: PrivateRetriever = private_retriever
         else:
-            owned_kb = EnterpriseKnowledgeBase(settings.knowledge_base_path)
+            owned_kb = await asyncio.to_thread(
+                EnterpriseKnowledgeBase, settings.knowledge_base_path
+            )
             active_retriever = owned_kb
         tools.insert(
             0,
@@ -126,7 +129,9 @@ async def run_researcher_task(
         language=brief.language,
     )
 
-    comp_model = get_chat_model("economy", settings=settings, override_model=compressor_model)
+    comp_model = await aget_chat_model(
+        "economy", settings=settings, override_model=compressor_model
+    )
     mw_stack = build_researcher_middleware(
         settings,
         economy_model=comp_model,
@@ -135,7 +140,7 @@ async def run_researcher_task(
     if extra_middleware:
         mw_stack.extend(extra_middleware)
 
-    model = get_chat_model("medium", settings=settings, override_model=researcher_model)
+    model = await aget_chat_model("medium", settings=settings, override_model=researcher_model)
     agent = create_agent(
         model=model,
         tools=tools,
@@ -147,25 +152,21 @@ async def run_researcher_task(
     inventory_hint = ""
     if settings.search_scope in ("internal", "hybrid"):
         if owned_kb is not None:
-            inventory_hint = (
-                "\nAvailable internal documents:\n"
-                + owned_kb.format_inventory(
-                    zones=settings.knowledge_zones or None,
-                    owner_id=settings.knowledge_owner_id,
-                )
-                + "\n"
+            inv = await asyncio.to_thread(
+                owned_kb.format_inventory,
+                zones=settings.knowledge_zones or None,
+                owner_id=settings.knowledge_owner_id,
             )
+            inventory_hint = f"\nAvailable internal documents:\n{inv}\n"
         elif isinstance(private_retriever, EnterpriseKnowledgeBase):
-            inventory_hint = (
-                "\nAvailable internal documents:\n"
-                + private_retriever.format_inventory(
-                    zones=settings.knowledge_zones or None,
-                    owner_id=settings.knowledge_owner_id,
-                )
-                + "\n"
+            inv = await asyncio.to_thread(
+                private_retriever.format_inventory,
+                zones=settings.knowledge_zones or None,
+                owner_id=settings.knowledge_owner_id,
             )
+            inventory_hint = f"\nAvailable internal documents:\n{inv}\n"
         else:
-            inventory_hint = build_internal_context_hint(settings)
+            inventory_hint = await abuild_internal_context_hint(settings)
 
     scope_hint = (
         "INTERNAL-ONLY MODE: External web search is disabled. Use ONLY `internal_search`, "
@@ -195,7 +196,7 @@ async def run_researcher_task(
         )
     finally:
         if owned_kb is not None:
-            owned_kb.close()
+            await asyncio.to_thread(owned_kb.close)
     messages: list[BaseMessage] = list(result.get("messages", []))
     raw_notes = ""
     for msg in reversed(messages):
